@@ -51,10 +51,10 @@ export default function RunsIndex() {
       <RunsNav />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Runs</h1>
+          <h1 className="text-2xl font-bold tracking-tight">Scenarios</h1>
           <p className="text-muted-foreground">
-            Each Run trades some of your Python strategies together, in Sandbox accounts of its own.
-            Nothing here reaches your broker.
+            Each scenario (a Run) trades some of your Python strategies together, copied into
+            Sandbox accounts of its own. Nothing here reaches your broker.
           </p>
         </div>
         <div className="flex gap-2">

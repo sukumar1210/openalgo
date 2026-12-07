@@ -7,6 +7,7 @@
 // strategy to Sandbox mode. Everything here changes only while it is stopped.
 
 import { useState } from 'react'
+import { Link } from 'react-router'
 import { pythonStrategyApi } from '@/api/python-strategy'
 import {
   AlertDialog,
@@ -21,6 +22,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { makeFormatCurrency } from '@/lib/utils'
@@ -33,15 +35,28 @@ function refusal(e: unknown, fallback: string): string {
   return (e as { response?: { data?: { message?: string } } }).response?.data?.message || fallback
 }
 
+/** The account name the server accepts (python_strategy.ACCOUNT_LABEL), made from the strategy's name. */
+export function suggestLabel(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40)
+}
+
 export function StrategyAccountCard({
   strategy,
   onChanged,
+  showRunLink = false,
 }: {
-  strategy: PythonStrategy
+  strategy: Pick<PythonStrategy, 'id' | 'name' | 'status' | 'account'>
   onChanged: (account: StrategyAccount | null) => void
+  /** Link to the strategy's run page (off where the card is already on it). */
+  showRunLink?: boolean
 }) {
-  const [label, setLabel] = useState('')
+  const [label, setLabel] = useState(() => suggestLabel(strategy.name))
   const [capital, setCapital] = useState('500000')
+  const [charges, setCharges] = useState(true)
   const [amount, setAmount] = useState('')
   const [busy, setBusy] = useState(false)
   const running = strategy.status === 'running'
@@ -59,7 +74,12 @@ export function StrategyAccountCard({
   const open = () =>
     act(async () => {
       try {
-        const opened = await pythonStrategyApi.bindAccount(strategy.id, label, Number(capital))
+        const opened = await pythonStrategyApi.bindAccount(
+          strategy.id,
+          label,
+          Number(capital),
+          charges
+        )
         onChanged(opened)
         showToast.success(`Opened ${opened.label} with ${money(Number(capital))}`, 'pythonStrategy')
       } catch (e) {
@@ -123,10 +143,19 @@ export function StrategyAccountCard({
               {account.starting_capital != null && (
                 <span className="text-muted-foreground">
                   {' '}
-                  (opened with {money(account.starting_capital)})
+                  (opened with {money(account.starting_capital)}
+                  {account.charges === false ? ', fills not charged' : ''})
                 </span>
               )}
             </p>
+            {showRunLink && (
+              <Link
+                to={`/runs/strategy/${encodeURIComponent(strategy.id)}`}
+                className="text-sm font-medium text-primary hover:underline"
+              >
+                Open its run page: positions, orders, trades and P&L
+              </Link>
+            )}
             <div className="flex items-end gap-2">
               <div className="space-y-2">
                 <Label htmlFor="account-amount">Amount</Label>
@@ -145,14 +174,14 @@ export function StrategyAccountCard({
                 disabled={running || busy || !(Number(amount) > 0)}
                 onClick={() => fund(1)}
               >
-                Add
+                Add money
               </Button>
               <Button
                 variant="outline"
                 disabled={running || busy || !(Number(amount) > 0)}
                 onClick={() => fund(-1)}
               >
-                Take out
+                Take money out
               </Button>
             </div>
             <AlertDialog>
@@ -189,6 +218,7 @@ export function StrategyAccountCard({
               <Input
                 id="account-label"
                 placeholder="alpha_a_1510"
+                aria-describedby="account-label-hint"
                 value={label}
                 disabled={running || busy}
                 onChange={(e) => setLabel(e.target.value)}
@@ -206,9 +236,23 @@ export function StrategyAccountCard({
                 onChange={(e) => setCapital(e.target.value)}
               />
             </div>
+            <div className="flex items-center gap-2 pb-2">
+              <Checkbox
+                id="account-charges"
+                checked={charges}
+                disabled={running || busy}
+                onCheckedChange={(on) => setCharges(on === true)}
+              />
+              <Label htmlFor="account-charges">Charge fills</Label>
+            </div>
             <Button type="submit" disabled={running || busy || !label || !(Number(capital) > 0)}>
               {busy ? 'Opening...' : 'Open account'}
             </Button>
+            <p id="account-label-hint" className="basis-full text-xs text-muted-foreground">
+              Name: lowercase letters, digits and underscores. Charge fills: brokerage and taxes
+              come off each fill, as the main Sandbox book does not; untick it to compare with the
+              main book's history. Both are fixed once it opens.
+            </p>
           </form>
         )}
       </CardContent>

@@ -11,6 +11,7 @@ the trader.
 from flask import Blueprint, jsonify, request, session
 
 from services import run_service
+from services import strategy_runs_service as strategy_runs
 from services.run_service import RunError
 from utils.logging import get_logger
 from utils.session import check_session_validity
@@ -82,6 +83,39 @@ def pnl():
             end=end,
         ),
         failed="The P&L could not be worked out just now. Try again.",
+    )
+
+
+# Runs of strategies trading an account of their own: read-only, never an account key.
+@runs_bp.route("/api/overview")
+@check_session_validity
+def runs_overview():
+    return _answer(lambda: strategy_runs.overview(session.get("user")), failed=READ_FAILED)
+
+
+@runs_bp.route("/api/strategy/<strategy_id>")
+@check_session_validity
+def strategy_run(strategy_id):
+    return _answer(lambda: strategy_runs.run(session.get("user"), strategy_id), failed=READ_FAILED)
+
+
+@runs_bp.route("/api/strategy/<strategy_id>/trades")
+@check_session_validity
+def strategy_run_trades(strategy_id):
+    page = request.args.get("page", "1")
+    if not page.isdecimal():
+        return jsonify({"status": "error", "message": "That page does not exist."}), 400
+    return _answer(
+        lambda: strategy_runs.trade_history(session.get("user"), strategy_id, int(page)),
+        failed=READ_FAILED,
+    )
+
+
+@runs_bp.route("/api/strategy/<strategy_id>/days")
+@check_session_validity
+def strategy_run_days(strategy_id):
+    return _answer(
+        lambda: strategy_runs.run_days(session.get("user"), strategy_id), failed=READ_FAILED
     )
 
 

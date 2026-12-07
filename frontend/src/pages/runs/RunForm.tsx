@@ -238,7 +238,10 @@ export default function RunForm() {
     <div className="container mx-auto max-w-5xl space-y-6 px-4 py-6">
       <RunsNav />
       <div>
-        <Link to={editing ? `/runs/${editing}` : '/runs'} className="text-sm hover:underline">
+        <Link
+          to={editing ? `/runs/${editing}` : '/runs/scenarios'}
+          className="text-sm hover:underline"
+        >
           {editing ? (existing.data?.name ?? 'Run') : 'Runs'}
         </Link>
         <h1 className="text-2xl font-bold tracking-tight">{editing ? 'Edit Run' : 'New Run'}</h1>
@@ -569,7 +572,7 @@ export default function RunForm() {
       )}
       <div className="flex flex-wrap justify-end gap-2">
         <Button variant="outline" asChild>
-          <Link to={editing ? `/runs/${editing}` : '/runs'}>Cancel</Link>
+          <Link to={editing ? `/runs/${editing}` : '/runs/scenarios'}>Cancel</Link>
         </Button>
         {editing ? (
           <Button disabled={saving} onClick={() => save(false)}>

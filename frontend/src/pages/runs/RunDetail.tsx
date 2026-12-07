@@ -95,8 +95,8 @@ function RunPage({ run }: { run: Run }) {
       <RunsNav />
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <Link to="/runs" className="text-sm hover:underline">
-            Runs
+          <Link to="/runs/scenarios" className="text-sm hover:underline">
+            Scenarios
           </Link>
           <h1 className="flex flex-wrap items-center gap-3 text-2xl font-bold tracking-tight">
             {run.name} <StatusBadge status={run.status} />
@@ -177,7 +177,7 @@ function Actions({ run }: { run: Run }) {
     try {
       await deleteRun(run.id)
       await client.invalidateQueries({ queryKey: runKeys.all })
-      navigate('/runs')
+      navigate('/runs/scenarios')
     } catch (e) {
       setError(errorMessage(e, 'The Run could not be deleted just now. Try again.'))
     }

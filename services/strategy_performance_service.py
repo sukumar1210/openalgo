@@ -73,6 +73,38 @@ def sandbox_trades(user_id: str, tags=None) -> list[dict]:
     ]
 
 
+def strategy_books(user_id: str) -> list[list[dict]]:
+    """The owner's main Sandbox book, then each account a strategy of theirs trades or traded.
+
+    A strategy bound to a Sandbox account of its own (blueprints/python_strategy.py,
+    POST /python/account/<id>) trades there and not in the main book, so its P&L
+    is read from both: the main book before it was bound, its account after.
+    Closed accounts are kept, or a strategy's past would vanish with its account.
+    Each book is attributed on its own (_attributed), so a square-off in one book
+    never closes a position held in another.
+    """
+    from database.sandbox_db import SandboxAccount
+
+    principals = [
+        row.principal for row in SandboxAccount.query.filter_by(owner=user_id, kind="strategy")
+    ]
+    return [sandbox_trades(user_id), *(sandbox_trades(p) for p in principals)]
+
+
+def _attributed(books: list[list[dict]], tags) -> list[dict]:
+    """A strategy's fills from every book, oldest first, each book attributed on its own."""
+    from portfolio.strategy_pnl import attribute
+
+    return sorted(
+        (fill for trades in books for fill in attribute(trades, tags)),
+        key=lambda fill: fill["timestamp"],
+    )
+
+
+def _traded(books: list[list[dict]]) -> set[str]:
+    return {t["strategy"] for trades in books for t in trades}
+
+
 def start_capital(config: dict) -> float:
     """A Python strategy's declared starting capital."""
     return float(config.get("capital") or DEFAULT_CAPITAL)
@@ -194,17 +226,17 @@ def _series(daily: list[dict]) -> list[dict]:
 
 def performance(user_id: str, start: str | None = None, end: str | None = None, combine=()) -> dict:
     """Every strategy's daily P&L and totals in a window, and the chosen ones combined."""
-    from portfolio.strategy_pnl import attribute, book, capital_on, daily_results
+    from portfolio.strategy_pnl import book, capital_on, daily_results
     from services.research_hosted_service import sandbox_money
 
-    trades = sandbox_trades(user_id)
+    books = strategy_books(user_id)
     account, _leverage = sandbox_money()
     today = datetime.now(IST).date()
     first = date.fromisoformat(start) if start else None
     last = date.fromisoformat(end) if end else None
     out = []
-    for row in strategies(user_id, {t["strategy"] for t in trades}):
-        fills = attribute(trades, row["tags"])
+    for row in strategies(user_id, _traded(books)):
+        fills = _attributed(books, row["tags"])
         every_day = daily_results(fills, today)
         daily = [
             d
@@ -247,32 +279,29 @@ def performance(user_id: str, start: str | None = None, end: str | None = None, 
 
 
 def strategy_capital(user_id: str, script_id: str, config: dict, day: date) -> float:
-    """A Python strategy's capital at the start of ``day``: what its run is handed."""
-    from portfolio.strategy_pnl import attribute, capital_on, daily_results
+    """A Python strategy's capital at the start of ``day``: what its run is handed.
 
-    trades = sandbox_trades(user_id)
+    Main book only. While bound, a run is handed its account's worth instead
+    (python_strategy._capital_env); an account's gains and losses stay with the
+    account, closed or not, and never move the strategy's own declared capital.
+    """
+    from portfolio.strategy_pnl import capital_on, daily_results
+
+    books = [sandbox_trades(user_id)]
     row = next(
-        (
-            r
-            for r in strategies(user_id, {t["strategy"] for t in trades})
-            if r["key"] == f"python:{script_id}"
-        ),
+        (r for r in strategies(user_id, _traded(books)) if r["key"] == f"python:{script_id}"),
         None,
     )
     own = start_capital(config)
     if row is None:  # it has not traded yet
         return own
-    return capital_on(own, daily_results(attribute(trades, row["tags"]), day), day)
+    return capital_on(own, daily_results(_attributed(books, row["tags"]), day), day)
 
 
 def ledger(user_id: str, key: str) -> list[dict]:
     """One strategy's fills, newest first: its own orders and its share of the square-off."""
-    from portfolio.strategy_pnl import attribute
-
-    trades = sandbox_trades(user_id)
-    row = next(
-        (r for r in strategies(user_id, {t["strategy"] for t in trades}) if r["key"] == key), None
-    )
+    books = strategy_books(user_id)
+    row = next((r for r in strategies(user_id, _traded(books)) if r["key"] == key), None)
     if row is None:
         return []
     return [
@@ -287,5 +316,5 @@ def ledger(user_id: str, key: str) -> list[dict]:
             "price": f["price"],
             "square_off": f["reason"] == "square_off",
         }
-        for f in reversed(attribute(trades, row["tags"]))
+        for f in reversed(_attributed(books, row["tags"]))
     ]

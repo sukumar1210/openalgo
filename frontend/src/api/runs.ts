@@ -253,6 +253,10 @@ export const runKeys = {
   backtest: (id: number, backtestId: number) => ['runs', 'backtest', id, backtestId] as const,
   accounts: () => ['runs', 'accounts'] as const,
   accountEvents: (token: string) => ['runs', 'account-events', token] as const,
+  overview: () => ['runs', 'overview'] as const,
+  strategy: (id: string) => ['runs', 'strategy', id] as const,
+  strategyTrades: (id: string, page: number) => ['runs', 'strategy', id, 'trades', page] as const,
+  strategyDays: (id: string) => ['runs', 'strategy', id, 'days'] as const,
 }
 
 /** The trader-facing message of a refused request, or ``fallback``. */
@@ -359,4 +363,220 @@ export const STATUS_LABEL: Record<RunStatus, string> = {
   active: 'Active',
   paused: 'Paused',
   stopped: 'Stopped',
+}
+
+// --------------------------------------------------------------------------- //
+// Runs of strategies trading a Sandbox account of their own
+// (services/strategy_runs_service.py). Read-only; no answer carries a key.
+// --------------------------------------------------------------------------- //
+
+/** Gross is what the trades made; charges what the account paid on its fills; net is gross less charges. */
+export interface Money3 {
+  gross: number
+  charges: number
+  net: number
+}
+
+export type SessionEnd =
+  | 'running'
+  | 'error'
+  | 'failed'
+  | 'ended'
+  | 'by_hand'
+  | 'on_schedule'
+  | 'never'
+export type TodayState = 'ran' | 'not_yet' | 'no_session' | 'not_scheduled'
+
+export interface LastSession extends Money3 {
+  date: string | null
+  ended: SessionEnd
+  error: string | null
+  exit_code: number | null
+  traded: boolean
+  today: TodayState
+}
+
+export interface StrategyRunIdentity {
+  id: string
+  name: string
+  order_tag: string
+  file_name: string
+  exchange: string | null
+  mode: string
+  status: string
+  status_message: string
+  is_running: boolean
+  schedule: { start: string | null; stop: string | null; days: string[]; on: boolean }
+}
+
+export interface StrategyRunRow extends StrategyRunIdentity {
+  account: {
+    label: string
+    starting_capital: number
+    charges: boolean
+    opened: string | null
+    status: string
+  }
+  money: {
+    capital: number
+    equity: number
+    cash: number
+    margin_used: number
+    unrealized: number
+    today: Money3
+    total: Money3
+  }
+  open_positions: number
+  trades_today: number
+  last_session: LastSession
+  curve: { date: string; net: number; gross: number }[]
+}
+
+export interface RunsOverview {
+  runs: StrategyRunRow[]
+  totals: {
+    capital: number
+    equity: number
+    open_positions: number
+    trades_today: number
+    today: Money3
+    total: Money3
+  }
+  main_book: {
+    capital: number
+    equity: number
+    today: number
+    total: number
+    trades_today: number
+  } | null
+  unavailable: { id: string; name: string; message?: string }[]
+  without_account: { id: string; name: string }[]
+  closed_accounts: {
+    label: string
+    opened: string | null
+    closed: string | null
+    starting_capital: number
+    net: number | null
+  }[]
+}
+
+export interface RunSetting {
+  name: string
+  value: string | null
+  source: 'own' | 'inherited' | 'unset'
+}
+
+export interface StrategyRunDay extends Money3 {
+  date: string
+  trades: number
+  flat_at_close: boolean
+  cumulative_gross: number
+  cumulative_net: number
+}
+
+export interface BookPosition {
+  symbol: string
+  exchange: string
+  product: string
+  quantity: number
+  average_price: number
+  ltp: number
+  pnl: number
+  unrealized_pnl: number
+}
+
+export interface BookOrder {
+  orderid: string
+  symbol: string
+  exchange: string
+  action: string
+  quantity: number
+  price: number
+  pricetype: string
+  product: string
+  order_status: string
+  average_price?: number
+  timestamp: string
+}
+
+export interface BookTrade {
+  orderid: string
+  symbol: string
+  exchange: string
+  action: string
+  quantity: number
+  average_price: number
+  product: string
+  timestamp: string
+}
+
+export interface MoneyEvent {
+  date: string | null
+  kind: string
+  amount: number
+  reason: string | null
+  reference: string | null
+}
+
+interface StrategyRunBase extends StrategyRunIdentity {
+  settings: RunSetting[]
+  ledger_run_name: string | null
+}
+
+export type StrategyRunPage =
+  | (StrategyRunBase & { account_state: 'unavailable'; message: string })
+  | (StrategyRunBase & {
+      account_state: 'none'
+      before_opening: {
+        stopped: boolean
+        main_book_readable: boolean
+        held: string[]
+        resting: string[]
+      }
+    })
+  | (StrategyRunRow &
+      StrategyRunBase & {
+        account_state: 'open'
+        positions: BookPosition[]
+        /** Today's orders and fills: the Sandbox books, current session only. */
+        orderbook: BookOrder[]
+        tradebook: BookTrade[]
+        events: MoneyEvent[]
+      })
+
+export interface HistoryTrade {
+  symbol: string
+  exchange: string
+  product: string
+  action: string
+  quantity: number
+  price: number
+  strategy: string
+  timestamp: string
+}
+
+export async function getRunsOverview() {
+  const response = await webClient.get<{ data: RunsOverview }>(`${base}/overview`)
+  return response.data.data
+}
+
+export async function getStrategyRun(id: string) {
+  const response = await webClient.get<{ data: StrategyRunPage }>(
+    `${base}/strategy/${encodeURIComponent(id)}`
+  )
+  return response.data.data
+}
+
+export async function getStrategyRunTrades(id: string, page: number) {
+  const response = await webClient.get<{
+    data: { trades: HistoryTrade[]; page: number; pages: number; total: number }
+  }>(`${base}/strategy/${encodeURIComponent(id)}/trades?page=${page}`)
+  return response.data.data
+}
+
+export async function getStrategyRunDays(id: string) {
+  const response = await webClient.get<{ data: StrategyRunDay[] }>(
+    `${base}/strategy/${encodeURIComponent(id)}/days`
+  )
+  return response.data.data
 }

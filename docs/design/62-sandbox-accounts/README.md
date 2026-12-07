@@ -106,7 +106,10 @@ sent the set (`setting_names`) and keeps no copy.
 
 Binding is refused while the strategy still holds a position or a resting order
 in the main book (`open_sandbox_positions`, `open_sandbox_orders`), since its runs
-would no longer see them.
+would no longer see them. Both read the owner's main book only: an account is a
+book of its own, so what a strategy's account (or another account under the same
+order name) holds never blocks binding or leaving Sandbox mode. Binding takes
+`charges` (default true), fixed for the account's life.
 
 The binding's state comes from the registry row (`AccountState`): unbound, open,
 closed, or unavailable. Unavailable (accounts turned off, no owner recorded, no
@@ -162,8 +165,8 @@ off leaves them running while either still needs them.
 
 ## Not yet
 
-- The Sandbox pages show the main account. The Accounts page under Runs lists
-  every account; a strategy's own is opened, funded and closed from its
-  Schedule tab.
+- The Sandbox pages show the main account. A strategy's own account is shown,
+  opened, funded and closed on its run page (`/runs/strategy/<id>`); the
+  Accounts tab under Runs lists the scenario accounts.
 - An account's order updates carry no account field on the owner's stream;
   order ids are unique, and nothing reads such a field yet.

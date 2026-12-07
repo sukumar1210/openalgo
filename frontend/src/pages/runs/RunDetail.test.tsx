@@ -138,7 +138,7 @@ function renderAt(path: string) {
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter initialEntries={[path]}>
         <Routes>
-          <Route path="/runs" element={<RunsIndex />} />
+          <Route path="/runs/scenarios" element={<RunsIndex />} />
           <Route path="/runs/:runId" element={<RunDetail />} />
           <Route path="/runs/compare" element={<p>Compare page</p>} />
         </Routes>
@@ -174,7 +174,7 @@ describe('RunDetail', () => {
 
 describe('RunsIndex', () => {
   it('compares the Runs ticked, two or more', async () => {
-    renderAt('/runs')
+    renderAt('/runs/scenarios')
     const compare = await screen.findByRole('button', { name: 'Compare selected' })
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Compare Trial' }))
     expect(compare).toBeDisabled()

@@ -1004,9 +1004,11 @@ def test_every_runs_page_is_a_known_route_on_a_refresh():
     adapter = app.url_map.bind("")
     app_tsx = Path(__file__).resolve().parents[2] / "frontend" / "src" / "App.tsx"
     paths = re.findall(r'<Route path="(/runs[^"]*)"', app_tsx.read_text())
-    assert len(paths) == 7
+    assert len(paths) == 9
     for path in paths:
-        endpoint, _args = adapter.match(path.replace(":runId", "7"))
+        endpoint, _args = adapter.match(
+            path.replace(":runId", "7").replace(":strategyId", "res1_1510")
+        )
         assert endpoint.startswith(f"{react_bp.name}."), path
 
 

@@ -100,8 +100,12 @@ def host(monkeypatch, tmp_path, owner):
     monkeypatch.setattr(auth, "get_api_key_for_tradingview", lambda user: REAL_KEY)
     monkeypatch.setattr("sandbox.engines.ensure_running", lambda: None)
     # Flat in the main Sandbox book unless a test says otherwise.
-    monkeypatch.setattr("services.research_hosted_service.open_sandbox_positions", lambda sid: [])
-    monkeypatch.setattr("services.research_hosted_service.open_sandbox_orders", lambda sid: [])
+    monkeypatch.setattr(
+        "services.research_hosted_service.open_sandbox_positions", lambda sid, owner: []
+    )
+    monkeypatch.setattr(
+        "services.research_hosted_service.open_sandbox_orders", lambda sid, owner: []
+    )
     return SimpleNamespace(module=host, configs=configs, owner=owner)
 
 
@@ -530,9 +534,11 @@ def test_PLANTED_binding_is_refused_while_the_main_book_holds_anything(
     from database.sandbox_db import SandboxAccount
 
     monkeypatch.setattr(
-        "services.research_hosted_service.open_sandbox_positions", lambda sid: positions
+        "services.research_hosted_service.open_sandbox_positions", lambda sid, owner: positions
     )
-    monkeypatch.setattr("services.research_hosted_service.open_sandbox_orders", lambda sid: orders)
+    monkeypatch.setattr(
+        "services.research_hosted_service.open_sandbox_orders", lambda sid, owner: orders
+    )
     status, body = call(
         app, host, "bind_account_route", "alpha_1510", {"label": "alpha_a_1510", "capital": 500000}
     )
@@ -542,7 +548,7 @@ def test_PLANTED_binding_is_refused_while_the_main_book_holds_anything(
 
 
 def test_binding_is_refused_when_the_main_book_cannot_be_read(app, host, monkeypatch):
-    def unreadable(sid):
+    def unreadable(sid, owner):
         raise RuntimeError("database is locked")
 
     monkeypatch.setattr("services.research_hosted_service.open_sandbox_positions", unreadable)
@@ -568,7 +574,7 @@ def test_resting_orders_are_found_by_the_strategys_order_names(owner, monkeypatc
         )  # fmt: skip
     db_session.commit()
     try:
-        found = hosted.open_sandbox_orders("alpha")
+        found = hosted.open_sandbox_orders("alpha", owner=owner)
         assert sorted(o["status"] for o in found) == ["open", "trigger pending"]
     finally:
         SandboxOrders.query.filter_by(strategy=tag).delete()

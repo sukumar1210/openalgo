@@ -97,13 +97,18 @@ its Schedule tab, with a name and a capital:
   Sandbox: no position and no open order. Close or cancel them first, because
   once it trades its own account it no longer sees them.
 - Its orders, positions and trades leave the Sandbox pages, which show the
-  main Sandbox, and its strategy P&L page goes empty. What it is worth and every
-  deposit or withdrawal show under Runs, then Accounts.
+  main Sandbox, and its strategy P&L page goes empty. Its run page (**Runs** in
+  the top bar, then its row) shows its money gross, charged and net, its
+  positions, today's orders and trades, its trade history, its days and every
+  deposit or withdrawal. The Strategy Dashboard counts its trades too.
 - Money can be added or taken out (only what is free), and the account can be
   closed once it holds no position, resting order or GTT. The strategy then
   trades the main Sandbox again from its next run.
-- All of it changes only while the strategy is stopped. The **Accounts** page
-  under Runs lists every account with what it is worth.
+- All of it changes only while the strategy is stopped. **Runs** lists every
+  strategy with an account of its own, one row each.
+- Fills are charged unless **Charge fills** is cleared when the account is
+  opened. Uncharged, a run's net compares with the main Sandbox's history,
+  which is never charged. The choice is fixed once the account opens.
 
 Needs `SANDBOX_ACCOUNTS_ENABLED=true` in `.env`.
 

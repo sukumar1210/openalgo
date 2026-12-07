@@ -10,7 +10,7 @@ import {
 describe('Navigation Config', () => {
   describe('navItems', () => {
     it('contains the expected main navigation items', () => {
-      expect(navItems).toHaveLength(9)
+      expect(navItems).toHaveLength(10)
 
       const labels = navItems.map((item) => item.label)
       expect(labels).toContain('Dashboard')
@@ -25,6 +25,10 @@ describe('Navigation Config', () => {
       // just its presence, is the point: it is where the user expects to find
       // it, and a later insertion that pushed it elsewhere should fail here.
       expect(labels.indexOf('Strategies')).toBe(labels.indexOf('Platforms') + 1)
+
+      // Runs (fork) is top level, right after Positions, and nowhere in the profile menu.
+      expect(labels.indexOf('Runs')).toBe(labels.indexOf('Positions') + 1)
+      expect(profileMenuItems.map((item) => item.href)).not.toContain('/runs')
     })
 
     it('all items have required properties', () => {

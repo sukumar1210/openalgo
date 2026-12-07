@@ -32,6 +32,8 @@ export interface StrategyAccount {
   status: 'active' | 'closed' | 'unavailable'
   message?: string
   starting_capital?: number
+  /** Whether its fills are charged, as chosen when it opened. */
+  charges?: boolean
   /** What it is worth now; null once closed. */
   equity?: number | null
 }

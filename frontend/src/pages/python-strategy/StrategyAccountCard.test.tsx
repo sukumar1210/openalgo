@@ -52,7 +52,33 @@ describe('StrategyAccountCard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open account' }))
 
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(ACCOUNT))
-    expect(pythonStrategyApi.bindAccount).toHaveBeenCalledWith('alpha', 'alpha_a_1510', 500000)
+    expect(pythonStrategyApi.bindAccount).toHaveBeenCalledWith(
+      'alpha',
+      'alpha_a_1510',
+      500000,
+      true
+    )
+  })
+
+  it('suggests a name from the strategy and opens uncharged when Charge fills is cleared', async () => {
+    vi.mocked(pythonStrategyApi.bindAccount).mockResolvedValueOnce({ ...ACCOUNT, charges: false })
+    render(
+      <StrategyAccountCard strategy={strategy({ name: 'Res-1 Adapter' })} onChanged={vi.fn()} />
+    )
+
+    expect(screen.getByLabelText('Name')).toHaveValue('res_1_adapter')
+    expect(screen.getByRole('checkbox', { name: 'Charge fills' })).toBeChecked()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Charge fills' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open account' }))
+
+    await waitFor(() =>
+      expect(pythonStrategyApi.bindAccount).toHaveBeenLastCalledWith(
+        'alpha',
+        'res_1_adapter',
+        500000,
+        false
+      )
+    )
   })
 
   it('shows its account and moves money in and out of it', async () => {
@@ -62,7 +88,7 @@ describe('StrategyAccountCard', () => {
 
     expect(screen.getByText('alpha_a_1510')).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '100000' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Take out' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Take money out' }))
 
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith({ ...ACCOUNT, equity: 400000 }))
     expect(pythonStrategyApi.fundAccount).toHaveBeenCalledWith('alpha', -100000)

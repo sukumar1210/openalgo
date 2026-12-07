@@ -152,21 +152,53 @@ each minute, as the replay's minute bars stay with its worker; a copy lands at
 its source's price with no delay, as the Sandbox prices it; margin, which the
 exposure limit keeps within capital.
 
+## Runs of a strategy with an account of its own
+
+The other kind of run: one Python strategy trading a Sandbox account of its own
+(`design/62-sandbox-accounts`, bound from its Schedule tab or its run page).
+`/runs` lands on these, one row each. Code:
+`services/strategy_runs_service.py`, read-only, behind four session routes in
+`blueprints/runs.py`:
+
+| Route | Answers |
+| --- | --- |
+| `GET /runs/api/overview` | Every run: status, account, money, open positions, trades today, last session, equity curve; totals; the main book for comparison; strategies without an account; accounts that could not be read; closed accounts. |
+| `GET /runs/api/strategy/<id>` | One run: the above plus its settings (own, inherited from `.env`, or not set), the ledger run name (`ALGO_PAPER_RUN`), positions at live prices, today's orderbook and tradebook, and its money events. Without an account, what opening one needs (stopped, nothing held or resting in the main book). |
+| `GET /runs/api/strategy/<id>/trades?page=` | Its trade history, newest first, 100 a page. |
+| `GET /runs/api/strategy/<id>/days` | Its days: gross, charges, net, trades, cumulative, and whether it ended the day flat. |
+
+- **Every number is the account's own,** read on the server by its principal.
+  No answer carries the account's key or principal; the owner never holds one.
+- **Gross, charges and net, always apart.** Charges are what the account paid
+  (its `charges` events). Totals are worth against capital put in, so they
+  include open P&L; today is today's closed trades plus open P&L.
+- **Intraday days.** A day's result is its closed trades. A day that ended
+  holding a position is flagged, not valued: its open P&L at that close was
+  never recorded. No snapshot table, no migration.
+- **Last session** is the latest start's day: its net and how it ended
+  (running, an error with the host's message, ended early with an exit code,
+  ended by itself, stopped by hand, stopped on schedule). The host now records
+  `last_exited` and `last_exit_code` when a process ends without a stop.
+  Today is told apart: ran, not yet, no session today (a scheduled day past
+  its start that never started), or not scheduled.
+
 ## Pages
 
-All under `/runs`, with tabs to Strategies (`/python`), Runs, P&L, Compare and
-Accounts, and in the profile menu as Runs and P&L. Code:
+All under `/runs` (**Runs** in the top bar), with tabs Runs, P&L calendar,
+Scenarios, Compare scenarios and Accounts. Code:
 `frontend/src/pages/runs/`, `frontend/src/api/runs.ts`, and
 `components/portfolio/DailyPnlCalendar.tsx`.
 
 | Page | What it shows |
 | --- | --- |
-| `/runs` | Every Run: status, mode and policy, strategies, capital and net today, net since start; the sources trading for Runs. Tick two to compare. |
+| `/runs` | Every strategy with an account of its own: status, capital, equity, today and in all (gross, charges, net), open positions (one click to them), trades today, last session. Sortable, with totals, the main book for comparison and every run's equity curve as a share of its capital. A row opens the run. |
+| `/runs/strategy/<id>` | One run: identity, order tag and ledger run name, money, last session, equity curve (gross and net, days not flat marked), settings, and tabs for positions, orders today, trades today, trade history, daily P&L and money. Add money, take it out, close the account. Without an account: what opening one needs, checked now, and Open account with Charge fills. |
+| `/runs/scenarios` | Every scenario (a Run): status, mode and policy, strategies, capital and net today, net since start; the sources trading for Runs. Tick two to compare. |
 | `/runs/new`, `/runs/<id>/edit` | The definition, with the allocation total and two previews worked out by the Run's own rules: day one's capital, limit and copy scale per strategy, and day two's capital by each policy for a day-one result the trader can change. |
 | `/runs/<id>` | Today: capital, net and charges so far, holdings against the limit, a loss limit reached, each strategy's copies (filled and refused, with the reason), what each account holds, the sources copied and today's events. Then its days (the P&L report), its backtests beside its Sandbox days, and its definition and history. Edit, Start or Resume, Pause, Stop, Kill switch (asks first), Delete for a draft. |
 | `/runs/pnl` | The P&L report for any mix of Runs, one strategy within a Run, the main account and the strategies outside Runs, over Today to All or custom days, each on its own or combined: headline figures, cumulative net, each day's net, drawdown, who made it, by month, a calendar of days with the chosen day's figures beside it, and every day as a table with its CSV. |
 | `/runs/compare` | Runs over the days they all traded, as a share of what each opened with: return and drawdown, side by side, each strategy's share, and a backtest of one beside its Sandbox days. |
-| `/runs/accounts` | The main account and every account: what it started with, what it is worth now, charges today, its daily loss limit, and what moved its money. |
+| `/runs/accounts` | The main account and every scenario account: what it started with, what it is worth now, charges today, its daily loss limit, and what moved its money. A strategy's own account is on its run page instead. |
 
 The Strategy Dashboard (`/strategy-dashboard`) stays: its per-strategy
 ledgers have no place on the P&L page, which links to it.
