@@ -195,8 +195,8 @@ describe('PnlDashboard', () => {
       const cells = within(row)
         .getAllByRole('cell')
         .map((c) => c.textContent)
-      const [date, name, , , , , net, trades] = csvCells(lines[i + 1])
-      expect([cells[0], cells[1], cells[7]]).toEqual([date, name, trades])
+      const [date, name, , , , , net, , trades] = csvCells(lines[i + 1])
+      expect([cells[0], cells[1], cells[8]]).toEqual([date, name, trades])
       expect(Number((cells[6] ?? '').replace(/[^0-9.-]/g, ''))).toBe(Number(net))
     })
   })
@@ -264,7 +264,7 @@ describe('the main account and its strategies', () => {
 describe('the P&L helpers', () => {
   it('quotes a name with a comma in the CSV', () => {
     const csv = toCsv(dayRows([series('run:1', 'Alpha, isolated', [['2026-10-14', 10]])]))
-    expect(csv.split('\n')[1]).toBe('2026-10-14,"Alpha, isolated",500000,0,30,20,10,2')
+    expect(csv.split('\n')[1]).toBe('2026-10-14,"Alpha, isolated",500000,0,30,20,10,10,2')
   })
 
   it('windows end today', () => {

@@ -48,6 +48,8 @@ export interface DayRow {
   pnl: number
   charges: number
   net: number
+  /** What the account's balance moved by: the net if it paid its charges, else the gross. */
+  account: number
   trades: number
 }
 
@@ -62,6 +64,7 @@ export function dayRows(series: PnlSeries[]): DayRow[] {
         pnl: d.pnl,
         charges: d.charges,
         net: d.net,
+        account: d.account ?? d.net,
         trades: d.trades,
       }))
     )
@@ -76,6 +79,7 @@ export const CSV_HEADER = [
   'Gross',
   'Charges',
   'Net',
+  'Account',
   'Trades',
 ]
 
@@ -87,7 +91,9 @@ export function toCsv(rows: DayRow[]): string {
   return [
     CSV_HEADER.join(','),
     ...rows.map((r) =>
-      [r.date, r.name, r.opening, r.transfer, r.pnl, r.charges, r.net, r.trades].map(cell).join(',')
+      [r.date, r.name, r.opening, r.transfer, r.pnl, r.charges, r.net, r.account, r.trades]
+        .map(cell)
+        .join(',')
     ),
   ].join('\n')
 }
@@ -187,6 +193,14 @@ export function PnlReport({
       : charged === true
         ? 'paid by the accounts'
         : "paid by the Runs' accounts, modelled for the main account"
+  // What "net" is after, said everywhere a net is shown.
+  const afterCharges =
+    charged === false
+      ? 'after modelled charges'
+      : charged === true
+        ? 'after charges'
+        : 'after charges (modelled for the main account)'
+
   const lines: SeriesSpec[] =
     view === 'combined' || series.length === 1
       ? [
@@ -222,9 +236,10 @@ export function PnlReport({
     <div className="space-y-6">
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Kpi
-          label={charged === false ? 'Net, after modelled charges' : 'Net, after charges'}
+          label={`Net, ${afterCharges}`}
           value={money(s?.total_pnl ?? 0)}
           className={tone(s?.total_pnl)}
+          hint={`${formatPct(s?.net_return_pct)} of opening capital`}
         />
         <Kpi
           label="Account P&L"
@@ -236,22 +251,29 @@ export function PnlReport({
           label="Return on opening capital"
           value={formatPct(s?.return_pct)}
           className={tone(s?.return_pct)}
+          hint="by the account's balance"
         />
         <Kpi
           label="Largest drawdown"
           value={`${money(s?.max_drawdown ?? 0)} · ${formatPct(s?.max_drawdown_pct)}`}
+          hint="of the account's balance"
         />
-        <Kpi label="Days won" value={`${s?.winning_days ?? 0} of ${s?.days ?? 0}`} />
+        <Kpi
+          label="Days won"
+          value={`${s?.winning_days ?? 0} of ${s?.days ?? 0}`}
+          hint="by the account's balance"
+        />
         <Kpi label="Charges" value={money(s?.charges ?? 0)} hint={chargesHint} />
         <Kpi
           label="Best and worst day"
           value={`${money(s?.best_day ?? 0)} / ${money(s?.worst_day ?? 0)}`}
+          hint="by the account's balance"
         />
         <Kpi label="Trades" value={s?.trades ?? 0} />
         <Kpi
           label="Capital now"
           value={money(s?.capital_now ?? last.opening + (last.account ?? last.net))}
-          hint={`after ${last.date}`}
+          hint={`recomputed from trades, after ${last.date}`}
         />
       </div>
       {note && <p className="text-sm text-muted-foreground">{note}</p>}
@@ -262,8 +284,8 @@ export function PnlReport({
             <CardTitle>{title}</CardTitle>
             <CardDescription>
               {view === 'combined' && series.length > 1
-                ? 'Everything chosen, added up day by day.'
-                : 'Each one on its own, its net added up day by day.'}
+                ? `Everything chosen, added up day by day; net ${afterCharges}.`
+                : `Each one on its own, its net ${afterCharges} added up day by day.`}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -273,7 +295,7 @@ export function PnlReport({
         <Card>
           <CardHeader>
             <CardTitle>Each day's net</CardTitle>
-            <CardDescription>A gain in green, a loss in red.</CardDescription>
+            <CardDescription>Net {afterCharges}. A gain in green, a loss in red.</CardDescription>
           </CardHeader>
           <CardContent>
             <PortfolioLineChart series={bars} format={money} height={260} />
@@ -345,9 +367,15 @@ export function PnlReport({
               <div className="space-y-3 text-sm">
                 <h3 className="font-semibold">{selected}</h3>
                 <div className="flex justify-between">
-                  <span>Net, after charges</span>
+                  <span>Net, {afterCharges}</span>
                   <span className={cn('tabular-nums', tone(pickedDay.net))}>
                     {money(pickedDay.net)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Account P&L</span>
+                  <span className={cn('tabular-nums', tone(pickedDay.account))}>
+                    {money(pickedDay.account ?? pickedDay.net)}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -428,6 +456,9 @@ export function PnlReport({
                   <TableCell className="text-right tabular-nums">{money(r.charges)}</TableCell>
                   <TableCell className={cn('text-right tabular-nums', tone(r.net))}>
                     {money(r.net)}
+                  </TableCell>
+                  <TableCell className={cn('text-right tabular-nums', tone(r.account))}>
+                    {money(r.account)}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">{r.trades}</TableCell>
                 </TableRow>

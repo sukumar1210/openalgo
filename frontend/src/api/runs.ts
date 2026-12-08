@@ -183,6 +183,8 @@ export interface PnlSeries {
     account_pnl?: number
     /** The last day's opening plus what that day moved the balance by. */
     capital_now?: number
+    /** The net's return; `return_pct`, the drawdown and the days follow the balance. */
+    net_return_pct?: number | null
   }
   /** True when the accounts paid the charges, false when they are only modelled, null for a mix. */
   charged?: boolean | null

@@ -92,8 +92,11 @@ export default function PnlDashboard() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">P&L</h1>
           <p className="text-muted-foreground">
-            Every Run, the main Sandbox account and the strategies outside Runs. Every figure is
-            after charges and agrees with the accounts.
+            Every Run, the main Sandbox account and the strategies outside Runs. Net is after
+            charges. The main account is never charged, so its charges are modelled and its figures
+            are recomputed from its trades. A strategy outside Runs is measured on the main
+            account's balance, not on a capital of its own (the Strategy Dashboard uses its declared
+            capital).
           </p>
         </div>
         <Button asChild variant="outline">

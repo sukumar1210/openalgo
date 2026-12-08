@@ -627,13 +627,18 @@ SHARED_MAIN = [
 
 
 def _main_account_of_three(world, monkeypatch):
+    """Three Python strategies outside Runs, each declaring 2,00,000 of its own, on one account."""
     import services.research_hosted_service as hosted
+    from services import run_service
 
     monkeypatch.setattr(hosted, "sandbox_money", lambda: (500000.0, 1))
+    monkeypatch.setattr(run_service, "_today", lambda: DAY2)
+    for tag in ("res1", "res1_1330", "res1_trail3"):
+        world.configs[tag] = {**_config(tag), "capital": 200000}
     for tag, day, quantity, bought, sold in SHARED_MAIN:
         _trade(world.owner, tag, "BUY", quantity, bought, day)
         _trade(world.owner, tag, "SELL", quantity, sold, day)
-    return ["name:res1", "name:res1_1330", "name:res1_trail3"]
+    return ["python:res1", "python:res1_1330", "python:res1_trail3"]
 
 
 def test_strategies_sharing_the_main_account_share_its_one_capital(world, monkeypatch):
@@ -642,13 +647,14 @@ def test_strategies_sharing_the_main_account_share_its_one_capital(world, monkey
 
     keys = _main_account_of_three(world, monkeypatch)
     data = run_service.pnl(world.owner, strategies=keys)
-    res1 = next(one for one in data["series"] if one["key"] == "name:res1")
+    res1 = next(one for one in data["series"] if one["key"] == "python:res1")
     combined = data["combined"]
 
-    # Each is measured on the account's capital, never on one of its own.
+    # Each is measured on the account's money, never on the 2,00,000 it declares:
+    # each morning's opening is the account's balance, and so is its capital now.
     assert {one["summary"]["basis"] for one in data["series"]} == {500000.0}
-    assert [d["opening"] for d in res1["daily"]] == pytest.approx([500000.0, 491056.0])
-    assert res1["summary"]["capital_now"] == pytest.approx(491056.0 + 4406.12)
+    assert [d["opening"] for d in res1["daily"]] == pytest.approx([500000.0, 491156.0])
+    assert res1["summary"]["capital_now"] == pytest.approx(495512.12)
     # Together they open with it once, and the account's balance moves by the
     # gross: the main account is never charged.
     assert combined["summary"]["basis"] == 500000.0
@@ -657,11 +663,14 @@ def test_strategies_sharing_the_main_account_share_its_one_capital(world, monkey
     assert combined["charged"] is False
     assert combined["summary"]["account_pnl"] == pytest.approx(-4487.88)
     assert combined["summary"]["capital_now"] == pytest.approx(495512.12)
-    # Net is after modelled charges, and the return is on the one capital.
+    # Return and drawdown follow the account's balance, as capital now does; the
+    # net is after modelled charges, with a return of its own.
     net = combined["summary"]["total_pnl"]
     assert net == pytest.approx(-4487.88 - combined["summary"]["charges"])
     assert combined["summary"]["charges"] > 0
-    assert combined["summary"]["return_pct"] == pytest.approx(net / 500000 * 100)
+    assert combined["summary"]["return_pct"] == pytest.approx(-4487.88 / 500000 * 100)
+    assert combined["summary"]["net_return_pct"] == pytest.approx(net / 500000 * 100)
+    assert combined["summary"]["max_drawdown"] == pytest.approx(-8844.0)  # not the net's
     assert data["note"] is None
 
 
@@ -680,6 +689,71 @@ def test_the_main_account_chosen_with_its_strategies_counts_their_pnl_once(world
         "res1, res1_1330, res1_trail3 are already part of Main Sandbox account, "
         "so they are counted once, in it."
     )
+
+
+@pytest.mark.parametrize(
+    "start, end, openings, basis, capital_now",
+    [
+        (None, None, [500000.0, 491156.0], 500000.0, 495512.12),
+        # A window starting mid-history opens with that morning's balance, not 5,00,000.
+        (DAY2.isoformat(), None, [491156.0], 491156.0, 495512.12),
+        ("2026-10-19", None, [], 495512.12, 495512.12),  # after the last trade
+        (None, "2026-10-14", [], 500000.0, 500000.0),  # before the first trade
+    ],
+    ids=["all", "from-day-two", "after-the-last-trade", "before-the-first-trade"],
+)
+def test_the_main_account_opens_each_window_with_its_balance_that_morning(
+    world, monkeypatch, start, end, openings, basis, capital_now
+):
+    from services import run_service
+
+    keys = _main_account_of_three(world, monkeypatch)
+    data = run_service.pnl(world.owner, main=True, strategies=keys, start=start, end=end)
+    main = data["series"][0]
+    assert [d["opening"] for d in main["daily"]] == pytest.approx(openings)
+    assert main["summary"]["basis"] == pytest.approx(basis)
+    assert main["summary"]["capital_now"] == pytest.approx(capital_now)
+    trail3 = next(one for one in data["series"] if one["key"] == "python:res1_trail3")
+    # A strategy that trades later is measured on the account's balance that day too.
+    assert [d["opening"] for d in trail3["daily"]] == pytest.approx([491156.0] if openings else [])
+    assert data["combined"]["summary"]["capital_now"] == pytest.approx(capital_now)
+
+
+def test_combined_capital_counts_every_account_whatever_traded_last(world, monkeypatch):
+    """A Run that traded on day one and the main account on day two: both stay in."""
+    import services.research_hosted_service as hosted
+    from services import run_service
+
+    monkeypatch.setattr(hosted, "sandbox_money", lambda: (500000.0, 1))
+    run = _start(world, _create(world), monkeypatch)
+    alpha = run["version"]["members"][0]
+    _trade(run["accounts"][alpha["seat"]], alpha["order_name"], "BUY", 10, 100, DAY1)
+    _trade(run["accounts"][alpha["seat"]], alpha["order_name"], "SELL", 10, 110, DAY1)
+    run_service.close_day(run["id"], DAY1)
+    _trade(world.owner, "solo", "BUY", 10, 100, DAY2)
+    _trade(world.owner, "solo", "SELL", 10, 120, DAY2)  # +200 gross
+    monkeypatch.setattr(run_service, "_today", lambda: DAY2)
+
+    data = run_service.pnl(world.owner, runs=[run["id"]], main=True)
+    whole, main = data["series"]
+    combined = data["combined"]["summary"]
+    assert combined["basis"] == pytest.approx(whole["summary"]["basis"] + 500000.0)
+    assert combined["capital_now"] == pytest.approx(whole["summary"]["capital_now"] + 500200.0)
+    days = data["combined"]["daily"]
+    # Day two carries the Run's balance forward although it did not trade.
+    assert days[-1]["opening"] == pytest.approx(whole["summary"]["capital_now"] + 500000.0)
+
+
+def test_a_run_asked_for_twice_is_counted_once(world, monkeypatch):
+    from services import run_service
+
+    run = _start(world, _create(world), monkeypatch)
+    alpha = run["version"]["members"][0]
+    _trade(run["accounts"][alpha["seat"]], alpha["order_name"], "BUY", 10, 100, DAY1)
+    _trade(run["accounts"][alpha["seat"]], alpha["order_name"], "SELL", 10, 110, DAY1)
+    data = run_service.pnl(world.owner, runs=[run["id"], run["id"]])
+    assert len(data["series"]) == 1
+    assert data["combined"]["summary"]["trades"] == 2
 
 
 def test_a_runs_capital_now_is_what_it_opened_the_last_day_with_plus_that_day(world, monkeypatch):
