@@ -3,16 +3,32 @@
 // Sandbox account and the strategies trading outside Runs, over any window,
 // each on its own or added up. The report itself is PnlReport.
 
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Link, useSearchParams } from 'react-router'
-import { listRuns, type PnlQuery, runKeys } from '@/api/runs'
+import { Link } from 'react-router'
+import {
+  getPagePreferences,
+  listRuns,
+  type PnlQuery,
+  runKeys,
+  setPagePreferences,
+} from '@/api/runs'
 import { getDashboard, strategyDashboardKeys } from '@/api/strategy-dashboard'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { cn } from '@/lib/utils'
+import { Switch } from '@/components/ui/switch'
 import { PnlReport, type View } from './PnlReport'
 import { RunsNav } from './shared'
 
@@ -44,45 +60,98 @@ export function windowOf(preset: Preset, today: Date = new Date()): { from?: str
   return {}
 }
 
+/** One line the page can show, as its filter lists it. */
+export interface Line {
+  key: string
+  label: string
+  group: string
+}
+
+/** What the filter's button says: it always states the selection. */
+export function filterLabel(selected: number, total: number): string {
+  if (!total || selected === 0) return 'None selected'
+  return selected === total ? `All ${total} selected` : `${selected} of ${total} selected`
+}
+
 export default function PnlDashboard() {
-  const [params] = useSearchParams()
+  const queryClient = useQueryClient()
   const runs = useQuery({ queryKey: runKeys.list(), queryFn: listRuns })
   const outside = useQuery({
     queryKey: strategyDashboardKeys.data('', '', []),
     queryFn: () => getDashboard('', '', []),
   })
-  const preset0 = params.get('runs')?.split(',').map(Number).filter(Boolean) ?? null
-  const [picked, setPicked] = useState<number[] | null>(preset0)
-  const [main, setMain] = useState(false)
-  const [others, setOthers] = useState(false)
+  const preferences = useQuery({ queryKey: runKeys.preferences(), queryFn: getPagePreferences })
+  const save = useMutation({
+    mutationFn: setPagePreferences,
+    onSuccess: (data) => queryClient.setQueryData(runKeys.preferences(), data),
+  })
   const [seat, setSeat] = useState('')
   const [preset, setPreset] = useState<Preset>('month')
   const [custom, setCustom] = useState({ from: '', to: '' })
   const [view, setView] = useState<View>('individual')
 
   const traded = (runs.data ?? []).filter((r) => r.status !== 'draft')
-  // Every Run that has traded is shown until the trader chooses.
-  const chosen = picked ?? traded.map((r) => r.id)
+  const lines: Line[] = [
+    ...traded.map((r) => ({ key: `run:${r.id}`, label: r.name, group: 'Runs' })),
+    { key: 'main', label: 'Main Sandbox account', group: 'Main Sandbox account' },
+    ...(outside.data?.strategies ?? []).map((s) => ({
+      key: s.key,
+      label: s.name,
+      group: 'Strategies outside Runs',
+    })),
+  ]
+  // Kept as what is hidden, so a line that appears later is shown.
+  const hidden = new Set(preferences.data?.pnl_hidden ?? [])
+  const shown = (key: string) => !hidden.has(key)
+  const selected = lines.filter((line) => shown(line.key))
+  const hiddenCount = lines.length - selected.length
+  const chosen = traded.filter((r) => shown(`run:${r.id}`)).map((r) => r.id)
   const single = chosen.length === 1 ? traded.find((r) => r.id === chosen[0]) : undefined
-  const strategyKeys = (outside.data?.strategies ?? []).map((s) => s.key)
   const span = preset === 'custom' ? custom : windowOf(preset)
 
   // The query key is this object as JSON, so a new object each render asks nothing new.
   const query: PnlQuery = {
     runs: single && seat ? [] : chosen,
     members: single && seat ? [[single.id, seat]] : [],
-    main,
-    strategies: others ? strategyKeys : [],
+    main: shown('main'),
+    strategies: (outside.data?.strategies ?? []).map((s) => s.key).filter(shown),
     from: span.from || undefined,
     to: span.to || undefined,
   }
 
-  const toggle = (id: number) => {
+  const keep = (keys: string[]) => {
     setSeat('')
-    setPicked((ids) => {
-      const now = ids ?? traded.map((r) => r.id)
-      return now.includes(id) ? now.filter((i) => i !== id) : [...now, id]
-    })
+    save.mutate({ pnl_hidden: keys })
+  }
+  const toggle = (key: string) =>
+    keep(hidden.has(key) ? [...hidden].filter((k) => k !== key) : [...hidden, key])
+
+  if (preferences.data?.pnl_page_hidden) {
+    return (
+      <div className="container mx-auto space-y-6 px-4 py-6">
+        <RunsNav />
+        <Card>
+          <CardHeader>
+            <CardTitle>The P&L page is hidden</CardTitle>
+            <CardDescription>
+              It was taken off the Runs tabs. Hiding it changed and deleted nothing; turn it back on
+              to see it again.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="flex items-center gap-2">
+              <Switch
+                id="pnl-page-shown"
+                checked={false}
+                disabled={save.isPending}
+                onCheckedChange={(on) => on && save.mutate({ pnl_page_hidden: false })}
+              />
+              <Label htmlFor="pnl-page-shown">Show the P&L page</Label>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    )
   }
 
   return (
@@ -99,39 +168,51 @@ export default function PnlDashboard() {
             capital).
           </p>
         </div>
-        <Button asChild variant="outline">
-          <Link to="/strategy-dashboard">Each strategy's ledger</Link>
-        </Button>
+        <div className="flex gap-2">
+          <Button asChild variant="outline">
+            <Link to="/strategy-dashboard">Each strategy's ledger</Link>
+          </Button>
+          <Button
+            variant="ghost"
+            disabled={save.isPending}
+            onClick={() => save.mutate({ pnl_page_hidden: true })}
+          >
+            Hide this page
+          </Button>
+        </div>
       </div>
 
       <Card>
         <CardContent className="space-y-4 pt-6">
-          <fieldset>
-            <legend className="mb-2 text-sm font-medium">Show</legend>
-            <div className="flex flex-wrap gap-2">
-              {traded.map((run) => (
-                <Chip
-                  key={run.id}
-                  label={run.name}
-                  on={chosen.includes(run.id)}
-                  onToggle={() => toggle(run.id)}
-                />
-              ))}
-              <Chip label="Main Sandbox account" on={main} onToggle={() => setMain((v) => !v)} />
-              <Chip
-                label="Strategies outside Runs"
-                on={others}
-                disabled={!strategyKeys.length}
-                onToggle={() => setOthers((v) => !v)}
-              />
-            </div>
-            {!runs.isLoading && traded.length === 0 && (
-              <p className="mt-2 text-sm text-muted-foreground">
-                No Run has traded yet; the main account and the strategies outside Runs are here
-                already.
-              </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-sm font-medium">Show</span>
+            <LineFilter
+              lines={lines}
+              shown={shown}
+              disabled={preferences.isLoading || save.isPending}
+              onToggle={toggle}
+              onSelectAll={() => keep([])}
+              onUnselectAll={() => keep(lines.map((line) => line.key))}
+            />
+            {hiddenCount > 0 && (
+              <span className="text-sm text-muted-foreground">
+                {hiddenCount} hidden.{' '}
+                <Button variant="link" className="h-auto p-0" onClick={() => keep([])}>
+                  Show all
+                </Button>
+              </span>
             )}
-          </fieldset>
+            {save.isError && (
+              <span role="alert" className="text-sm text-destructive">
+                Your choice could not be saved. Try again.
+              </span>
+            )}
+            {preferences.isError && (
+              <span className="text-sm text-muted-foreground">
+                Your saved choices could not be read, so everything is shown.
+              </span>
+            )}
+          </div>
           <div className="flex flex-wrap items-end gap-4">
             <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Window">
               {PRESETS.map(([key, label]) => (
@@ -204,35 +285,65 @@ export default function PnlDashboard() {
         </CardContent>
       </Card>
 
-      <PnlReport query={query} view={view} />
+      {preferences.isLoading ? (
+        <p className="py-10 text-center text-sm text-muted-foreground">Loading...</p>
+      ) : selected.length === 0 ? (
+        <p className="py-10 text-center text-sm text-muted-foreground">
+          Nothing selected. Pick what to show in the filter above, or press Show all.
+        </p>
+      ) : (
+        <PnlReport query={query} view={view} />
+      )}
     </div>
   )
 }
 
-function Chip({
-  label,
-  on,
-  onToggle,
+function LineFilter({
+  lines,
+  shown,
   disabled,
+  onToggle,
+  onSelectAll,
+  onUnselectAll,
 }: {
-  label: string
-  on: boolean
-  onToggle: () => void
-  disabled?: boolean
+  lines: Line[]
+  shown: (key: string) => boolean
+  disabled: boolean
+  onToggle: (key: string) => void
+  onSelectAll: () => void
+  onUnselectAll: () => void
 }) {
+  const groups = [...new Set(lines.map((line) => line.group))]
+  const count = lines.filter((line) => shown(line.key)).length
   return (
-    <button
-      type="button"
-      aria-pressed={on}
-      disabled={disabled}
-      onClick={onToggle}
-      className={cn(
-        'rounded-full border px-3 py-1.5 text-sm',
-        on ? 'border-primary bg-primary/10 font-medium' : 'border-border text-muted-foreground',
-        disabled && 'cursor-not-allowed opacity-50'
-      )}
-    >
-      {label}
-    </button>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="outline" size="sm" disabled={disabled}>
+          {filterLabel(count, lines.length)}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-72">
+        <DropdownMenuItem onSelect={onSelectAll}>Select all</DropdownMenuItem>
+        <DropdownMenuItem onSelect={onUnselectAll}>Unselect all</DropdownMenuItem>
+        {groups.map((group) => (
+          <DropdownMenuGroup key={group}>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>{group}</DropdownMenuLabel>
+            {lines
+              .filter((line) => line.group === group)
+              .map((line) => (
+                <DropdownMenuCheckboxItem
+                  key={line.key}
+                  checked={shown(line.key)}
+                  onSelect={(e) => e.preventDefault()}
+                  onCheckedChange={() => onToggle(line.key)}
+                >
+                  {line.label}
+                </DropdownMenuCheckboxItem>
+              ))}
+          </DropdownMenuGroup>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }

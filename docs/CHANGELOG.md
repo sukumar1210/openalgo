@@ -8,6 +8,25 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Runs: choose what the P&L page shows, and hide the page (fork)
+
+- **New: a filter on the P&L page.** One dropdown lists every Run, the main
+  Sandbox account and each strategy outside Runs, with a checkbox each and
+  Select all and Unselect all. Its button always says the selection ("All 6
+  selected", "2 of 6 selected", "None selected"), the page says how many are
+  hidden with a Show all, and every figure, chart and the CSV are worked out
+  from what is selected only. A strategy that appears later is shown. Nothing
+  selected shows "Nothing selected", never zeros. The choice is kept on the
+  server, so it survives a reload and another device.
+- **New: Hide this page.** It takes the P&L page off the Runs tabs; opening
+  it then shows a card with a switch to bring it back. Hiding a line or the
+  page changes no record and nothing the API answers.
+- **Changed:** the Run buttons and the main account and strategies-outside-
+  Runs toggles are replaced by the filter, and everything is shown until you
+  unselect it. A link to `/runs/pnl?runs=...` no longer preselects Runs.
+- **Upgrade:** run `cd upgrade && uv run migrate_all.py`; it adds the table
+  that keeps these choices.
+
 ### Runs: Direct Runs, in the Runs API (fork)
 
 - **New: a Run can trade Direct.** Each strategy in it places its own orders in

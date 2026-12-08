@@ -134,6 +134,14 @@ made earlier in the window. The main account is never charged, so its charges
 are modelled (`charged` false) and its balance moves by the gross. A Run's
 accounts pay their charges (`charged` true).
 
+**What the page shows.** A filter lists every Run, the main account and each
+strategy outside Runs; the page asks `/runs/api/pnl` for the selected ones
+only, so the combined figures are worked out from them alone. What is
+unselected is kept on the server as `pnl_hidden` (the keys hidden, so a line
+that appears later is shown) by `GET` and `PUT /runs/api/preferences`, in
+`strategy_run_page_preferences`, with `pnl_page_hidden`, which takes the page
+off the Runs tabs. Both are presentation only: the P&L API answers the same.
+
 **Combined, each thing once.** The combined series counts each account's
 capital once: the main account's strategies together open with its capital,
 not with it once per strategy; a Run's strategies open with their shares of

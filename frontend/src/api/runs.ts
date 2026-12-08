@@ -272,6 +272,25 @@ export const runKeys = {
   strategy: (id: string) => ['runs', 'strategy', id] as const,
   strategyTrades: (id: string, page: number) => ['runs', 'strategy', id, 'trades', page] as const,
   strategyDays: (id: string) => ['runs', 'strategy', id, 'days'] as const,
+  preferences: () => ['runs', 'preferences'] as const,
+}
+
+/** How the Runs pages are set up, kept on the server: a presentation choice only. */
+export interface PagePreferences {
+  /** Keys of the P&L lines unselected in its filter; a line not listed is shown. */
+  pnl_hidden: string[]
+  /** The P&L page taken off the Runs tabs. */
+  pnl_page_hidden: boolean
+}
+
+export async function getPagePreferences() {
+  const response = await webClient.get<{ data: PagePreferences }>(`${base}/preferences`)
+  return response.data.data
+}
+
+export async function setPagePreferences(change: Partial<PagePreferences>) {
+  const response = await webClient.put<{ data: PagePreferences }>(`${base}/preferences`, change)
+  return response.data.data
 }
 
 /** The trader-facing message of a refused request, or ``fallback``. */

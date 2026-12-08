@@ -126,6 +126,27 @@ def form_options():
     return _answer(lambda: run_service.form_options(session.get("user")), failed=READ_FAILED)
 
 
+@runs_bp.route("/api/preferences")
+@check_session_validity
+def preferences():
+    """How the Runs pages are set up: the P&L lines hidden, and whether the P&L page is."""
+    return _answer(lambda: run_service.page_preferences(session.get("user")), failed=READ_FAILED)
+
+
+@runs_bp.route("/api/preferences", methods=["PUT"])
+@check_session_validity
+def set_preferences():
+    """Change how the Runs pages are set up. A presentation choice: no record changes."""
+    body = request.get_json(silent=True) or {}
+    return _answer(
+        lambda: run_service.set_page_preferences(
+            session.get("user"),
+            pnl_hidden=body.get("pnl_hidden"),
+            pnl_page_hidden=body.get("pnl_page_hidden"),
+        )
+    )
+
+
 @runs_bp.route("/api/runs")
 @check_session_validity
 def list_runs():

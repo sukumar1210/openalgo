@@ -698,6 +698,85 @@ def test_a_run_asked_for_twice_is_counted_once(world, monkeypatch):
     assert data["combined"]["summary"]["trades"] == 2
 
 
+def test_a_line_left_out_is_left_out_of_combined_by_hand(world, monkeypatch):
+    """Unselecting res1_1330 leaves res1 and res1_trail3, on the one 5,00,000.
+
+    Their P&L is theirs alone; the capital each morning and now is the account's,
+    which res1_1330 traded too: hiding a line changes what is counted, not the money.
+    """
+    from services import run_service
+
+    _main_account_of_three(world, monkeypatch)
+    combined = run_service.pnl(world.owner, strategies=["python:res1", "python:res1_trail3"])[
+        "combined"
+    ]
+    assert [d["pnl"] for d in combined["daily"]] == pytest.approx([-8944.0, 4356.12])
+    assert combined["summary"]["account_pnl"] == pytest.approx(-4587.88)
+    assert [d["opening"] for d in combined["daily"]] == pytest.approx([500000.0, 491156.0])
+    assert combined["summary"]["basis"] == 500000.0
+    assert combined["summary"]["capital_now"] == pytest.approx(495512.12)
+    assert combined["summary"]["return_pct"] == pytest.approx(-4587.88 / 500000 * 100)
+    assert combined["summary"]["trades"] == 6
+
+
+def test_hiding_the_main_account_or_its_strategies_still_counts_each_once(world, monkeypatch):
+    from services import run_service
+
+    keys = _main_account_of_three(world, monkeypatch)
+    strategies_only = run_service.pnl(world.owner, strategies=keys)
+    main_only = run_service.pnl(world.owner, main=True)
+    for data in (strategies_only, main_only):
+        assert data["note"] is None
+        assert data["combined"]["summary"]["basis"] == 500000.0
+        assert data["combined"]["summary"]["trades"] == 8
+        assert data["combined"]["summary"]["capital_now"] == pytest.approx(495512.12)
+
+
+def test_page_preferences_show_everything_until_the_operator_chooses(world):
+    from services import run_service
+
+    assert run_service.page_preferences(world.owner) == {
+        "pnl_hidden": [],
+        "pnl_page_hidden": False,
+    }
+
+
+def test_page_preferences_are_kept_on_the_server(world):
+    """Read back through a new session, as a reload or another device would."""
+    from database import research_db as rdb
+    from services import run_service
+
+    run_service.set_page_preferences(world.owner, pnl_hidden=["name:res1_1330", "run:3"])
+    run_service.set_page_preferences(world.owner, pnl_page_hidden=True)  # the lines stay
+    rdb.db_session.remove()
+
+    assert run_service.page_preferences(world.owner) == {
+        "pnl_hidden": ["name:res1_1330", "run:3"],
+        "pnl_page_hidden": True,
+    }
+    assert run_service.page_preferences("someone else")["pnl_hidden"] == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"pnl_hidden": "name:res1"},
+        {"pnl_hidden": [3]},
+        {"pnl_hidden": [""]},
+        {"pnl_hidden": ["x" * 201]},
+        {"pnl_hidden": [f"run:{i}" for i in range(501)]},
+        {"pnl_page_hidden": "yes"},
+    ],
+    ids=["not-a-list", "not-text", "empty", "too-long", "too-many", "not-a-bool"],
+)
+def test_page_preferences_refuse_what_they_cannot_keep(world, change):
+    from services import run_service
+
+    with pytest.raises(run_service.RunError):
+        run_service.set_page_preferences(world.owner, **change)
+    assert run_service.page_preferences(world.owner)["pnl_hidden"] == []
+
+
 def test_a_runs_capital_now_is_what_it_opened_the_last_day_with_plus_that_day(world, monkeypatch):
     """A Run's accounts pay their charges: its balance moves by the net."""
     from services import run_service
