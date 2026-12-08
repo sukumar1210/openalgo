@@ -54,8 +54,9 @@ jobs:
         # an empty list that sort would report as success.
         shell: bash
         env:
-          # The fork test files selected: 33 on 2026-10-31, 34 with Route B's
-          # test_strategy_accounts.py. Any shrink fails here: a broken filter, or
+          # The fork test files selected, at least. It counts every fork test file;
+          # when two PRs each add one and both raise it by one, whichever merges
+          # second raises it again by hand. Any shrink fails here: a broken filter, or
           # an upstream sync that drops a test the fork had changed. Change it in
           # the same commit that adds or removes fork tests, where a reviewer sees it.
           MIN_FORK_TESTS: 36

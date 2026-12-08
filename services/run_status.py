@@ -1,28 +1,33 @@
 """What an algo-trading runtime says about its own health, read from the file it writes.
 
-algo-trading writes ``paper_data/runs_status/<ALGO_PAPER_RUN>.json`` atomically:
-every 60 seconds and on every stage change while a session runs, and once more
-when it ends. The contract (fields, limits, what each condition shows) is in
-docs/design/63-runs/README.md, "Runtime status".
+algo-trading writes ``paper_data/runs_status/<ALGO_PAPER_RUN>.json`` as its
+session's stage changes and once more when the session ends, replacing the
+file whole (``os.replace``). The contract (fields, limits, what each condition
+shows) is in docs/design/63-runs/README.md, "Runtime status".
 
 A runtime is never healthy by default. Anything this module cannot vouch for
-reads as unknown: no file, a file too large, cut off or malformed, a report from
-the future, or one past its own expiry. A process that is running is not a
-session that is healthy, so the file is the only witness, and nothing here
-looks at processes.
+reads as unknown, with the reason: no file, a file that cannot be read, is too
+large or malformed, a schema this reader does not know, a file naming another
+run, a report from the future, one past its own expiry, and one claiming to be
+valid for more than a week. A process that is running is not a session that is
+healthy, so the file is the only witness, and nothing here looks at processes.
 
-Stateless and read on request: each call opens one file of at most 4 KB, in a
-``with`` block, and keeps nothing.
+Read on request: each call opens one regular file of at most 4 KB and keeps
+nothing but which causes it has already warned about. One bad file never
+raises: the Runs pages read every member's file on each refresh.
 """
 
 import json
+import os
 import re
-from datetime import datetime, timedelta
+import stat
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from utils.logging import get_logger
+from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
 
@@ -51,14 +56,39 @@ class State(StrEnum):
     UNKNOWN = "unknown"
 
 
-#: The runtime's own verdict, as the file spells it.
+class Reason(StrEnum):
+    """Why a runtime reads as it does. Each unknown has its own."""
+
+    REPORTED = "reported"  # a valid, current report: the state is the runtime's own
+    ABSENT = "absent"
+    UNREADABLE = "unreadable"
+    TOO_LARGE = "too_large"
+    MALFORMED = "malformed"
+    WRONG_SCHEMA = "wrong_schema"
+    RUN_MISMATCH = "run_mismatch"
+    FUTURE = "future"
+    LATE = "late"
+    OVER_LONG = "over_long"
+
+
+#: What a trader reads for each unknown. LATE carries the report's time instead.
+UNKNOWN_TEXT = {
+    Reason.ABSENT: "Unknown: no status reported",
+    Reason.UNREADABLE: "Unknown: the status file could not be read",
+    Reason.TOO_LARGE: "Unknown: the status file is not in the expected form",
+    Reason.MALFORMED: "Unknown: the status file is not in the expected form",
+    Reason.WRONG_SCHEMA: "Unknown: the status file is in a format this OpenAlgo does not read",
+    Reason.RUN_MISMATCH: "Unknown: the status file names a different run",
+    Reason.FUTURE: "Unknown: the status file is dated later than now",
+    Reason.OVER_LONG: "Unknown: the status file claims to be valid for more than a week",
+}
+
+#: The runtime's own verdict, as the file spells it. "unknown" is never one.
 HEALTH = {"ok": State.HEALTHY, "warning": State.WARNING, "fault": State.FAULT}
 #: A Run row shows the worst of its members' states, in this order.
 WORST_FIRST = (State.FAULT, State.WARNING, State.UNKNOWN, State.HEALTHY)
-#: Shown with the message, for a runtime that is not healthy.
-LABELS = {State.WARNING: "Warning", State.FAULT: "Fault"}
+LABELS = {State.HEALTHY: "Healthy", State.WARNING: "Warning", State.FAULT: "Fault"}
 
-NO_STATUS = "Unknown: no status reported"
 REQUIRED = {
     "schema": int,
     "run": str,
@@ -67,6 +97,16 @@ REQUIRED = {
     "health": str,
     "message": str,
 }
+
+#: Characters a message never shows: controls (NUL and ESC included), and the
+#: bidirectional overrides and isolates that can make text read backwards.
+_HIDDEN = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x1f\x7f-\x9f‪-‮⁦-⁩]")
+_SPACES = re.compile(r"\s+")
+
+#: Each (name, reason) is warned about once an hour, not on every refresh.
+_WARNED = LockedTTLCache(maxsize=256, ttl=3600)
+#: Causes that are expected and say nothing about a fault.
+_QUIET = {Reason.REPORTED, Reason.ABSENT, Reason.LATE}
 
 
 def read(name: str, now: datetime) -> dict:
@@ -77,48 +117,57 @@ def read(name: str, now: datetime) -> dict:
         now: The current time, with its offset. The reader never reads the clock.
 
     Returns:
-        ``{"state", "message", "as_of"}``: one of the four states, the sentence
-        shown, and the report's ``written_at`` (ISO 8601), or None when there is
-        no report to date.
+        ``{"state", "reason", "message", "as_of"}``: one of the four states, why
+        it is that state, the sentence shown, and the report's ``written_at``
+        (ISO 8601), or None when there is no report to date.
     """
     if now.utcoffset() is None:
         raise ValueError("now must carry its offset")
     if not isinstance(name, str) or not NAME.fullmatch(name):
-        logger.debug("Run status: %r is not a ledger name", name)
-        return _unknown()
+        return _unknown(name, Reason.MALFORMED, "not a ledger name")
     path = STATUS_DIR / f"{name}.json"
     try:
-        with path.open("rb") as handle:
-            raw = handle.read(MAX_BYTES + 1)
-    except OSError as error:
-        logger.debug("Run status: %s cannot be read (%s)", path, error)
-        return _unknown()
+        raw = _read_regular(path)
+    except FileNotFoundError:
+        return _unknown(name, Reason.ABSENT)
+    except OSError as error:  # a permission, a directory, a FIFO, a device
+        return _unknown(name, Reason.UNREADABLE, str(error))
     if len(raw) > MAX_BYTES:
-        logger.debug("Run status: %s is larger than %d bytes", path, MAX_BYTES)
-        return _unknown()
+        return _unknown(name, Reason.TOO_LARGE, f"over {MAX_BYTES} bytes")
     try:
         data = json.loads(raw)
-    except ValueError:  # cut off mid-write by a killed writer, or not JSON at all
-        logger.debug("Run status: %s is not JSON", path)
-        return _unknown()
-    report = _report(data, name)
-    if report is None:
-        logger.debug("Run status: %s does not follow the contract", path)
-        return _unknown()
-    written, valid_until, state, message = report
-    as_of = written.isoformat()
+    except (ValueError, RecursionError):  # cut, not JSON, not UTF-8, or nested past the limit
+        return _unknown(name, Reason.MALFORMED, "not JSON")
+    if not isinstance(data, dict) or any(
+        not isinstance(data.get(field), kind) or isinstance(data.get(field), bool)
+        for field, kind in REQUIRED.items()  # bool is an int to Python, never to the contract
+    ):
+        return _unknown(name, Reason.MALFORMED, "a field missing or of the wrong type")
+    written, valid_until = _time(data["written_at"]), _time(data["valid_until"])
+    if written is None or valid_until is None:
+        return _unknown(name, Reason.MALFORMED, "a time that cannot be read")
+    if data["schema"] != SCHEMA:
+        return _unknown(name, Reason.WRONG_SCHEMA, f"schema {data['schema']}")
+    if data["run"] != name:
+        return _unknown(name, Reason.RUN_MISMATCH, f"run {data['run']!r}")
+    if data["health"] not in HEALTH:
+        return _unknown(name, Reason.MALFORMED, f"health {data['health']!r}")
+    as_of = written.astimezone(IST).isoformat()
     if written > now:
-        logger.debug("Run status: %s was written in the future", path)
-        return _unknown()
-    if valid_until < now or valid_until - written > MAX_VALIDITY:
-        return _answer(State.UNKNOWN, f"Unknown: last report {_when(written, now)}", as_of)
-    if state is State.HEALTHY:
-        return _answer(state, f"Healthy: {message}", as_of)
+        return _unknown(name, Reason.FUTURE, as_of)
+    if valid_until - written > MAX_VALIDITY:
+        return _unknown(name, Reason.OVER_LONG, data["valid_until"])
+    if valid_until < now:
+        return _answer(
+            State.UNKNOWN, Reason.LATE, f"Unknown: last report {_when(written, now)}", as_of
+        )
+    state = HEALTH[data["health"]]
     since = _time(data.get("since"))
     label = LABELS[state]
-    if since is None:
-        return _answer(state, f"{label}: {message}", as_of)
-    return _answer(state, f"{label} since {_when(since, now)}: {message}", as_of)
+    if state is not State.HEALTHY and since is not None and since <= written:
+        label = f"{label} since {_when(since, now)}"
+    message = _clean(data["message"])
+    return _answer(state, Reason.REPORTED, f"{label}: {message}" if message else label, as_of)
 
 
 def worst(states) -> State | None:
@@ -127,33 +176,40 @@ def worst(states) -> State | None:
     return next((state for state in WORST_FIRST if state in present), None)
 
 
-def _report(data, name: str):
-    """(written_at, valid_until, state, message) if ``data`` follows the contract, else None."""
-    if not isinstance(data, dict):
-        return None
-    for field, kind in REQUIRED.items():
-        value = data.get(field)
-        # bool is an int to Python, never a schema number to the contract
-        if not isinstance(value, kind) or isinstance(value, bool):
-            return None
-    written = _time(data["written_at"])
-    valid_until = _time(data["valid_until"])
-    if written is None or valid_until is None:
-        return None
-    if data["schema"] != SCHEMA or data["run"] != name or data["health"] not in HEALTH:
-        return None
-    return written, valid_until, HEALTH[data["health"]], _cut(data["message"])
+def _read_regular(path: Path) -> bytes:
+    """At most MAX_BYTES + 1 bytes of a regular file; OSError for anything else.
+
+    Opened without blocking and checked before reading, so a FIFO or a device
+    put where a status file should be cannot hold a request thread.
+    """
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        with os.fdopen(fd, "rb") as handle:
+            fd = None
+            return handle.read(MAX_BYTES + 1)
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def _time(value) -> datetime | None:
-    """An ISO 8601 time with its offset, or None for anything else."""
+    """An ISO 8601 time with its offset, as UTC, or None for anything else.
+
+    Normalised here so that comparing or showing it can never overflow: a time
+    in year 1 with a positive offset, or in year 9999 with a negative one, is
+    outside what a datetime can hold in UTC.
+    """
     if not isinstance(value, str):
         return None
     try:
         moment = datetime.fromisoformat(value)
-    except ValueError:
+        if moment.utcoffset() is None:
+            return None
+        return moment.astimezone(UTC)
+    except (ValueError, OverflowError):
         return None
-    return moment if moment.utcoffset() is not None else None
 
 
 def _when(moment: datetime, now: datetime) -> str:
@@ -164,15 +220,24 @@ def _when(moment: datetime, now: datetime) -> str:
     return f"{local.day} {local.strftime('%b %H:%M')}"
 
 
-def _cut(message: str) -> str:
-    if len(message) <= MESSAGE_MAX:
-        return message
-    return message[: MESSAGE_MAX - 3] + "..."
+def _clean(message: str) -> str:
+    """The message as one line of plain text, cut to MESSAGE_MAX."""
+    text = _SPACES.sub(" ", _HIDDEN.sub(" ", message)).strip()
+    if len(text) <= MESSAGE_MAX:
+        return text
+    return text[: MESSAGE_MAX - 3] + "..."
 
 
-def _answer(state: State, message: str, as_of: str | None = None) -> dict:
-    return {"state": state, "message": message, "as_of": as_of}
+def _answer(state: State, reason: Reason, message: str, as_of: str | None = None) -> dict:
+    return {"state": state, "reason": reason, "message": message, "as_of": as_of}
 
 
-def _unknown() -> dict:
-    return _answer(State.UNKNOWN, NO_STATUS)
+def _unknown(name, reason: Reason, detail: str = "") -> dict:
+    if reason not in _QUIET:
+        key = (str(name)[:64], reason)
+        with _WARNED.lock:
+            first = key not in _WARNED
+            _WARNED[key] = True
+        if first:
+            logger.warning("Run status %s reads unknown: %s (%s)", key[0], reason, detail)
+    return _answer(State.UNKNOWN, reason, UNKNOWN_TEXT[reason])

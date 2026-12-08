@@ -14,7 +14,8 @@ fix, live in [docs/releases](releases/).
   algo-trading runtime writes about its own health
   (`paper_data/runs_status/<ALGO_PAPER_RUN>.json`) and say healthy, warning,
   fault or unknown. A runtime is never shown as healthy by default: a missing,
-  late, oversized or malformed file reads as unknown. The Runs pages start
+  late, oversized or malformed file reads as unknown, and says which. No file
+  can make a page fail. The Runs pages start
   showing it as Health in a later release. The file contract is in
   `docs/design/63-runs/README.md`.
 
