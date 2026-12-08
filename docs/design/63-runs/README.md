@@ -66,6 +66,11 @@ can run at once), `OPENALGO_SYMBOLS` (its frozen symbols) and an account key.
 Its `STRATEGY_NAME` is `<name> #<6 hex>` and never changes during a day.
 Sources do not appear in /python and its routes refuse them.
 
+A strategy uploaded at /python is saved stopped (`manually_stopped`): it keeps
+its schedule, as upstream's mandatory scheduler requires, but nothing starts it
+until Start is pressed on its page. A Run never starts a library entry; it runs
+its own pinned copies, so an upload must not start by itself either.
+
 After every fill in a source's account, each member's account gets one MARKET
 order for the difference between the position it should hold (the source's,
 scaled to its capital and rounded toward zero, within its limit) and the one

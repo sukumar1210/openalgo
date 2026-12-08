@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { pythonStrategyApi } from '@/api/python-strategy'
 import type { PythonStrategy } from '@/types/python-strategy'
+import { showToast } from '@/utils/toast'
 import { StrategyAccountCard } from './StrategyAccountCard'
 
 vi.mock('@/api/python-strategy', () => ({
@@ -126,6 +127,31 @@ describe('StrategyAccountCard', () => {
       expect(await screen.findByRole('alert')).toHaveTextContent(
         'An account named alpha already exists.'
       )
+      // The toast is still sent: with its category on, it shows too.
+      expect(showToast.error).toHaveBeenCalledWith(
+        'An account named alpha already exists.',
+        'pythonStrategy'
+      )
+      expect(screen.getByLabelText('Capital')).toHaveAttribute(
+        'aria-describedby',
+        'account-card-problem'
+      )
+    })
+
+    it('and clears it when the strategy starts', async () => {
+      vi.mocked(pythonStrategyApi.bindAccount).mockRejectedValueOnce(
+        refused('Sandbox accounts are turned off.')
+      )
+      const { rerender } = render(
+        <StrategyAccountCard strategy={strategy({})} onChanged={vi.fn()} />
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Open account' }))
+      expect(await screen.findByRole('alert')).toBeInTheDocument()
+
+      rerender(
+        <StrategyAccountCard strategy={strategy({ status: 'running' })} onChanged={vi.fn()} />
+      )
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     })
 
     it('when adding or taking out money is refused', async () => {

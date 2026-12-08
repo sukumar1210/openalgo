@@ -6,7 +6,7 @@
 // own, and each run is handed what the account is worth. Opening one sets the
 // strategy to Sandbox mode. Everything here changes only while it is stopped.
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 import { pythonStrategyApi } from '@/api/python-strategy'
 import {
@@ -62,6 +62,9 @@ export function StrategyAccountCard({
   // The last refusal, shown on the card: a toast in the Python Strategy category
   // is dropped when that category is turned off, and the refusal with it.
   const [problem, setProblem] = useState<string | null>(null)
+  // A refusal belongs to the state it was refused in: a start, a stop or a new
+  // account makes it stale.
+  useEffect(() => setProblem(null), [strategy.status, strategy.account?.token])
   const running = strategy.status === 'running'
   const account = strategy.account?.status === 'active' ? strategy.account : null
 
@@ -171,6 +174,7 @@ export function StrategyAccountCard({
                 <Label htmlFor="account-amount">Amount</Label>
                 <Input
                   id="account-amount"
+                  aria-describedby={problem ? 'account-card-problem' : undefined}
                   type="number"
                   min={1}
                   step={1000}
@@ -227,6 +231,7 @@ export function StrategyAccountCard({
               <Label htmlFor="account-label">Name</Label>
               <Input
                 id="account-label"
+                aria-describedby={problem ? 'account-card-problem' : undefined}
                 placeholder="alpha_a_1510"
                 aria-describedby="account-label-hint"
                 value={label}
@@ -238,6 +243,7 @@ export function StrategyAccountCard({
               <Label htmlFor="account-capital">Capital</Label>
               <Input
                 id="account-capital"
+                aria-describedby={problem ? 'account-card-problem' : undefined}
                 type="number"
                 min={10000}
                 step={1000}
@@ -267,7 +273,7 @@ export function StrategyAccountCard({
           </form>
         )}
         {problem && (
-          <p role="alert" className="text-sm text-destructive">
+          <p id="account-card-problem" role="alert" className="text-sm text-destructive">
             {problem}
           </p>
         )}

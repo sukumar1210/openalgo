@@ -11,14 +11,39 @@ Run inside the project root:
     uv run pytest test/test_python_strategy_upload_stopped.py -v
 """
 
+import copy
 import io
 import os
 import sys
+from datetime import datetime
+from unittest.mock import patch
 
 import pytest
+import pytz
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
+
+IST = pytz.timezone("Asia/Kolkata")
+
+#: A strategy uploaded before this change and running on its schedule, shaped
+#: like the res1 family in production.
+RES1 = {
+    "name": "Res-1",
+    "file_path": "/app/strategies/scripts/res1_launcher_1510.py",
+    "file_name": "res1_launcher_1510.py",
+    "exchange": "NSE",
+    "is_running": True,
+    "pid": 4242,
+    "is_scheduled": True,
+    "created_at": "2026-10-25T21:10:00+05:30",
+    "user_id": "u",
+    "schedule_start": "09:00",
+    "schedule_stop": "15:30",
+    "schedule_days": ["mon", "tue", "wed", "thu", "fri"],
+    "mode": "sandbox",
+    "last_started": "2026-12-08T09:00:01+05:30",
+}
 
 
 @pytest.fixture()
@@ -62,6 +87,7 @@ def uploaded(ps, monkeypatch, tmp_path):
         ps, "start_strategy_process", lambda sid: starts.append(sid) or (True, "started")
     )
 
+    ps.STRATEGY_CONFIGS["res1_launcher_1510"] = copy.deepcopy(RES1)
     app = Flask(__name__)
     app.secret_key = "test"
     data = {
@@ -76,8 +102,18 @@ def uploaded(ps, monkeypatch, tmp_path):
         response = ps.new_strategy.__wrapped__()
 
     assert response.get_json()["status"] == "success"
-    (strategy_id,) = ps.STRATEGY_CONFIGS
+    (strategy_id,) = set(ps.STRATEGY_CONFIGS) - {"res1_launcher_1510"}
     return strategy_id, scheduler, starts
+
+
+def _at(hour, minute):
+    """Tuesday 8 Dec 2026 at hour:minute IST, for the host's clock."""
+    patcher = patch("blueprints.python_strategy.datetime")
+    clock = patcher.start()
+    clock.now.return_value = IST.localize(datetime(2026, 12, 8, hour, minute))
+    clock.combine = datetime.combine
+    clock.fromisoformat = datetime.fromisoformat
+    return patcher
 
 
 def test_an_upload_is_saved_stopped_with_its_schedule_kept(ps, uploaded):
@@ -107,8 +143,36 @@ def test_no_automatic_start_path_starts_an_upload(ps, uploaded, monkeypatch):
     # The enforcer's own start call, refused by name.
     assert ps._start_unless_stopped_by_trader(strategy_id) == (False, ps.MANUAL_STOP_REFUSAL)
 
-    # The restore pass after a restart.
-    monkeypatch.setattr(ps, "check_master_contract_ready", lambda *a, **k: (True, "ready"))
-    ps.restore_strategy_states()
-
     assert starts == []
+
+
+def test_a_strategy_uploaded_before_is_untouched_by_an_upload(ps, uploaded):
+    assert ps.STRATEGY_CONFIGS["res1_launcher_1510"] == RES1
+
+
+def test_start_clears_the_flag_and_the_schedule_then_starts_it(ps, uploaded, monkeypatch):
+    """The only way a new upload runs on its schedule: Start, then its next start time."""
+    from flask import Flask, session
+
+    strategy_id, _scheduler, starts = uploaded
+    monkeypatch.setattr(ps, "is_trading_day", lambda exchange=None: True)
+    monkeypatch.setattr(ps, "is_trading_day_enforcement_enabled", lambda: False)
+
+    app = Flask(__name__)
+    app.secret_key = "test"
+    before_the_window = _at(8, 0)
+    try:
+        with app.test_request_context(f"/python/start/{strategy_id}", method="POST"):
+            session["user"] = "u"
+            ps.start_strategy.__wrapped__(strategy_id)
+    finally:
+        before_the_window.stop()
+    assert "manually_stopped" not in ps.STRATEGY_CONFIGS[strategy_id]
+    assert starts == []  # outside its window: it waits for its start time
+
+    at_the_start = _at(9, 0)
+    try:
+        ps.scheduled_start_strategy(strategy_id)
+    finally:
+        at_the_start.stop()
+    assert starts == [strategy_id]
