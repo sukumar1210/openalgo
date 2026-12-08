@@ -29,64 +29,6 @@ DAY2 = date(2026, 10, 16)
 SCRIPT = "print('a strategy')\n"
 
 
-def _config(name, start="09:20"):
-    return {
-        "name": name,
-        "exchange": "NSE",
-        "schedule_start": start,
-        "schedule_stop": "15:10",
-        "schedule_days": ["mon", "tue", "wed", "thu", "fri"],
-    }
-
-
-@pytest.fixture
-def world(research_db, tmp_path, monkeypatch):
-    """A research database, two scripts at /python, and a recorded host."""
-    import blueprints.python_strategy as host
-    import services.research_hosted_service as hosted
-    from services import run_service
-
-    monkeypatch.setenv("SANDBOX_ACCOUNTS_ENABLED", "true")
-    monkeypatch.setenv("RESEARCH_DATA_DIR", str(tmp_path / "data"))
-    scripts = tmp_path / "scripts"
-    scripts.mkdir()
-    for script_id in ("alpha", "beta"):
-        (scripts / f"{script_id}.py").write_text(SCRIPT + f"# {script_id}\n")
-    monkeypatch.setattr(hosted, "SCRIPT_DIR", scripts)
-    configs = {"alpha": _config("Alpha"), "beta": _config("Beta")}
-    monkeypatch.setattr(hosted, "_host_configs", lambda: {k: dict(v) for k, v in configs.items()})
-    monkeypatch.setattr("database.auth_db.get_api_key_for_tradingview", lambda user: "key")
-    monkeypatch.setattr(run_service, "_is_trading_day", lambda day: day.weekday() < 5)
-    monkeypatch.setattr(run_service, "_today", lambda: DAY1)  # the day the tests trade
-
-    calls = {"add": [], "remove": []}
-    monkeypatch.setattr(
-        host, "add_source", lambda host_id, **kw: calls["add"].append((host_id, kw))
-    )
-    monkeypatch.setattr(host, "remove_source", lambda host_id: calls["remove"].append(host_id))
-
-    init_db()
-    accounts._info.clear()
-    owner = f"runs-{uuid.uuid4().hex[:6]}"
-    world = type("World", (), {"owner": owner, "calls": calls, "configs": configs})
-    yield world
-    principals = [owner] + [a.principal for a in SandboxAccount.query.filter_by(owner=owner)]
-    follows = SandboxFollow.query.filter(SandboxFollow.follower.in_(principals)).all()
-    SandboxCopy.query.filter(SandboxCopy.follow_id.in_([f.id for f in follows])).delete(
-        synchronize_session=False
-    )
-    for model in (SandboxFollow,):
-        model.query.filter(model.follower.in_(principals)).delete(synchronize_session=False)
-    for model in (SandboxOrders, SandboxTrades, SandboxPositions, SandboxFunds):
-        model.query.filter(model.user_id.in_(principals)).delete(synchronize_session=False)
-    SandboxAccountEvent.query.filter(SandboxAccountEvent.principal.in_(principals)).delete(
-        synchronize_session=False
-    )
-    SandboxAccount.query.filter_by(owner=owner).delete()
-    db_session.commit()
-    accounts._info.clear()
-
-
 def _members(**allocations):
     """Members by script id: alpha=("fixed", 300000) and so on."""
     return [

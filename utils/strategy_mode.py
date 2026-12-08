@@ -48,10 +48,19 @@ MODES = (SANDBOX, LIVE)
 DEFAULT_MODE = LIVE
 #: A host entry that is a Run's source (services/run_service.py), not a trader's strategy.
 SOURCE_KIND = "source"
+#: A host entry that is one member of a direct Run, trading the Run's own account.
+RUN_MEMBER_KIND = "run_member"
+#: Every kind of host entry a Run owns: hidden from /python and managed from the Run.
+RUN_ENTRY_KINDS = frozenset({SOURCE_KIND, RUN_MEMBER_KIND})
 
 
 def is_source_config(config: dict) -> bool:
     return config.get("kind") == SOURCE_KIND
+
+
+def is_run_entry(config: dict) -> bool:
+    """Whether a host entry belongs to a Run (a source or a direct member), not to the trader."""
+    return config.get("kind") in RUN_ENTRY_KINDS
 
 
 def mode_of(config: dict) -> str:

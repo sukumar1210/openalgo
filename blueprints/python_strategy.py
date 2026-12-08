@@ -6,6 +6,7 @@ Supports: Windows, Linux, macOS
 Note: Each strategy runs in a separate process for complete isolation
 """
 
+import filecmp
 import functools
 import json
 import logging
@@ -59,8 +60,10 @@ from utils.session import check_session_validity
 from utils.shutdown import register_shutdown_hook
 from utils.strategy_mode import (
     MODES,
+    RUN_MEMBER_KIND,
     SANDBOX,
     SOURCE_KIND,
+    is_run_entry,
     is_source_config,
     mode_of,
     sandbox_key_for,
@@ -486,7 +489,7 @@ def verify_strategy_ownership(strategy_id, user_id, return_config=False):
     config = get_strategy_config(strategy_id)
     if config is None:
         return False, (jsonify({"status": "error", "message": "Strategy not found"}), 404)
-    if is_source_config(config):
+    if is_run_entry(config):
         return False, (
             jsonify(
                 {
@@ -816,6 +819,11 @@ STRATEGY_SETTING_NAMES = frozenset(
 )
 #: Longer than any value those five take (a model name, a run label, HH:MM, a percentage, 0/1).
 STRATEGY_SETTING_VALUE_MAX = 256
+#: Why a direct Run's member is not started: its Run has not let it in today.
+RUN_DAY_REFUSAL = (
+    "Its Run has not let this strategy in today. It is let in when the Run opens for the "
+    "day, or when Start is pressed on a paused Run."
+)
 #: A strategy account's label: what its pages and algo-trading's run declarations call it.
 ACCOUNT_LABEL = re.compile(r"[a-z0-9][a-z0-9_]{0,39}")
 
@@ -1023,7 +1031,13 @@ def _capital_env(strategy_id: str, config: dict) -> dict[str, str]:
         bound = _bound_account(config)
         if bound.state is not AccountState.OPEN:
             raise accounts.AccountError(_not_open_refusal(bound))
-        return {"OPENALGO_STRATEGY_CAPITAL": f"{float(accounts.equity(bound.principal)):.2f}"}
+        env = {"OPENALGO_STRATEGY_CAPITAL": f"{float(accounts.equity(bound.principal)):.2f}"}
+        if config.get("kind") == RUN_MEMBER_KIND:
+            # One script can be a member of several Runs at once, as sources can.
+            state = SOURCE_STATE_DIR / strategy_id
+            state.mkdir(parents=True, exist_ok=True)
+            env["OPENALGO_STATE_DIR"] = str(state.absolute())
+        return env
 
     capital = strategy_capital(
         config.get("user_id") or "", strategy_id, config, get_ist_time().date()
@@ -1041,8 +1055,15 @@ def _strategy_api_key(strategy_id: str, config: dict, file_path: Path):
     refused: it could reach the broker with it.
 
     A strategy bound to an account of its own is checked first, before the key
-    is looked up, so a refusal names the real cause.
+    is looked up, so a refusal names the real cause. Before that, a direct Run's
+    member starts only on a day its Run let it in: every start path (the
+    scheduled start, the market-hours enforcer, the restore pass, the pending
+    pass, a start from the Run) comes through here, under PROCESS_LOCK.
     """
+    if config.get("kind") == RUN_MEMBER_KIND and config.get("run_day") != (
+        get_ist_time().date().isoformat()
+    ):
+        return None, RUN_DAY_REFUSAL
     bound = _bound_account(config)
     if bound.state is not AccountState.UNBOUND:
         if mode_of(config) != SANDBOX:
@@ -2431,17 +2452,27 @@ def add_source(
     schedule: dict,
     symbols: list,
     account_token: str,
-    reference_capital: float,
+    reference_capital: float | None = None,
+    kind: str = SOURCE_KIND,
+    env: dict | None = None,
+    run_day: str | None = None,
+    run_id: int | None = None,
+    seat: str | None = None,
 ) -> None:
-    """Run a Run's source: a pinned copy of a script, trading its own Sandbox account.
+    """Run a Run's entry: a pinned copy of a script, trading a Sandbox account of the Run's.
 
-    services/run_service.py calls this once per strategy configuration. The
-    copy is the version the Run pinned, never the script the trader edits, and
-    it is scheduled like any strategy. Inside its window today it starts at
-    once rather than waiting for tomorrow's start.
+    services/run_service.py calls this once per strategy configuration of a
+    copied Run (a source, at its reference capital) and once per member of a
+    direct Run each day it lets the member in (kind RUN_MEMBER_KIND, with the
+    member's settings, ``run_day``, the ISO date it was let in, and the Run and
+    seat it belongs to). The copy is the version the Run pinned, never the
+    script the trader edits, and is rewritten whenever its bytes differ, so a
+    newly pinned version reaches the process. It is scheduled like any strategy.
+    Inside its window today it starts at once rather than waiting for tomorrow's
+    start.
     """
     target = STRATEGIES_DIR / f"{host_id}.py"
-    if not target.exists():
+    if not target.exists() or not filecmp.cmp(script_file, target, shallow=False):
         STRATEGIES_DIR.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(script_file, target)
     fields = {
@@ -2454,22 +2485,45 @@ def add_source(
         "schedule_stop": schedule.get("stop"),
         "schedule_days": list(schedule.get("days") or []),
         "mode": SANDBOX,
-        "kind": SOURCE_KIND,
+        "kind": kind,
         "account_token": account_token,
-        "reference_capital": float(reference_capital),
         "symbols": list(symbols),
     }
+    cleared = ["manually_stopped"]
+    if kind == RUN_MEMBER_KIND:
+        fields.update(env=dict(env or {}), run_day=run_day, run_id=run_id, seat=seat)
+        cleared += ["is_error", "error_message", "error_time"]  # a refused start's mark
+    else:
+        fields["reference_capital"] = float(reference_capital)
     with PROCESS_LOCK:
         config = STRATEGY_CONFIGS.setdefault(
             host_id,
             {"is_running": False, "created_at": get_ist_time().isoformat()},
         )
         config.update(fields)
-        config.pop("manually_stopped", None)
+        for key in cleared:
+            config.pop(key, None)
     save_configs()
     schedule_strategy(host_id, schedule["start"], schedule.get("stop"), fields["schedule_days"])
     if is_within_schedule_time(host_id):
         scheduled_start_strategy(host_id)
+
+
+def run_member_entries(run_id: int) -> list[tuple[str, dict]]:
+    """A direct Run's member entries, as (host id, a copy of its config)."""
+    return [
+        (sid, config)
+        for sid, config in _copy_strategy_configs()
+        if config.get("kind") == RUN_MEMBER_KIND and config.get("run_id") == run_id
+    ]
+
+
+def clear_run_day(host_id: str) -> bool:
+    """Take back a member's day stamp, so nothing starts it until its Run lets it in again.
+
+    False, changing nothing, when the entry is gone.
+    """
+    return _update_config(host_id, {"run_day": None})
 
 
 def remove_source(host_id: str) -> None:
@@ -3948,8 +4002,8 @@ def api_get_strategies():
     # Copies taken in one hold, so the answer is one moment and a strategy
     # created or deleted while it is built cannot break the loop.
     for strategy_id, config in _copy_strategy_configs():
-        if is_source_config(config):
-            continue  # a Run's source, shown with its Run
+        if is_run_entry(config):
+            continue  # a Run's source or member, shown with its Run
         status, status_message = strategy_status(config)
 
         strategies.append(

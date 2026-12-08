@@ -97,6 +97,8 @@ SESSION_END_RULES = (
         SessionEnd.FAILED,
     ),
     (_exited_after_start, SessionEnd.ENDED),
+    # A new upload is saved stopped: one that never started was stopped by nobody.
+    (lambda c: not c.get("last_started"), SessionEnd.NEVER),
     (lambda c: bool(c.get("manually_stopped")), SessionEnd.BY_HAND),
     (lambda c: bool(c.get("last_started")), SessionEnd.ON_SCHEDULE),
 )
@@ -311,12 +313,12 @@ def _last_session(config: dict, daily: list[dict], now: datetime) -> dict:
 
 def _owned(owner: str) -> list[tuple[str, dict]]:
     """The owner's Python strategies (a Run's sources are shown with their Run, not here)."""
-    from utils.strategy_mode import is_source_config
+    from utils.strategy_mode import is_run_entry
 
     return [
         (sid, config)
         for sid, config in _host()._copy_strategy_configs()
-        if not is_source_config(config) and config.get("user_id") in (owner, None)
+        if not is_run_entry(config) and config.get("user_id") in (owner, None)
     ]
 
 

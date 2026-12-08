@@ -624,6 +624,10 @@ class StrategyRunVersion(Base):
     limit = Column(String(10), nullable=False)  # capital or fixed
     #: A member's day ends when its loss reaches this share of its capital; None for no limit.
     loss_limit_pct = Column(Float, nullable=True)
+    #: copy (each configuration runs once as a source and its fills are copied
+    #: in) or direct (each member trades the Run's account itself). Fixed for the
+    #: Run's life; every Run before direct Runs is copy.
+    execution = Column(String(10), nullable=False, default="copy", server_default="copy")
     created_at = Column(DateTime, nullable=False, default=utc_now)
 
 

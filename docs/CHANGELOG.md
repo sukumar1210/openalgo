@@ -8,6 +8,23 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Runs: Direct Runs, in the Runs API (fork)
+
+- **New: a Run can trade Direct.** Each strategy in it places its own orders in
+  the Run's own Sandbox account, with a schedule and settings set on the Run,
+  instead of running once and being copied in. One strategy can be in several
+  Runs. The Run still has its own funded accounts, keeps its results and
+  compounds on them. This release adds it to the Runs API; the Run form and
+  page offer it in the next release.
+- A strategy in a Direct Run starts at 09:15 or later and stops by 15:30,
+  Monday to Friday, and trades only on a day its Run let it in.
+- Direct Runs have no backtests yet; each strategy can still be backtested from
+  Research. Their daily loss limit and kill switch act on intraday positions.
+- **Fixed:** a strategy that has never started no longer reads "Stopped by hand"
+  on the Runs pages.
+- **Upgrade:** run `cd upgrade && uv run migrate_all.py`; it adds one column, and
+  every existing Run stays Copied.
+
 ### Runs: the P&L page measures shared money once (fork)
 
 - **Fixed: strategies sharing the main Sandbox account were each given its
