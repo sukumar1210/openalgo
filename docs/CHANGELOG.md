@@ -8,6 +8,50 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Runs: one page for every strategy trading a Sandbox account of its own (fork)
+
+- **New: Runs in the top bar.** `/runs` now lists every Python strategy that
+  trades a Sandbox account of its own, one row each: status, capital, equity,
+  today and in all (gross, charges and net shown apart; both include the open
+  P&L of what it holds now), open positions,
+  trades today and how its last session went. Sortable, with totals, the main
+  Sandbox book for comparison, and every run's equity curve as a share of its
+  capital. "No session today" is shown apart from a session that ran without
+  a trade, and a session that stopped on an error shows the error.
+- **New: a page per run** (`/runs/strategy/<id>`): its money, its settings
+  (its own, inherited from `.env`, or not set), the ledger run name, and tabs
+  for positions, today's orders and trades, trade history, daily P&L (a day
+  that ended holding a position is flagged, since only its closed trades are
+  counted) and every movement of money. The account is opened, funded and
+  closed here; without one, the page lists what opening one needs before you
+  press it.
+- **New: Charge fills,** a checkbox when opening an account, on by default.
+  Cleared, the account's fills are not charged, so its net compares with the
+  main Sandbox book's history, which never is. Fixed once the account opens.
+- **Moved:** the scenario Runs (strategies copied together) are now the
+  Scenarios tab; their pages keep their addresses. Runs and P&L left the
+  profile menu: P&L calendar, Compare scenarios and Accounts are tabs under
+  Runs. A strategy's own account left the Accounts tab for its run page.
+- **Fixed: the Strategy Dashboard ignored a strategy's own account.** A
+  strategy trading an account of its own showed no trades and no P&L there
+  after binding. It now reads the main book before the binding and the
+  account after, closed accounts included. Its net is after modelled charges
+  even for an account opened with Charge fills cleared, so it can differ from
+  the run page's net, which shows what the account actually paid. The capital
+  a strategy is handed when it trades the main book is unchanged: an account's
+  gains and losses stay with the account.
+- **Fixed: a strategy's own account could block its own binding.** The check
+  that refuses binding (or leaving Sandbox mode) while something is held in
+  the main Sandbox book read every book, so a position in a strategy's account,
+  or in another account under the same order name, refused it for nothing. It
+  reads the main book only.
+- **The host now records how a strategy process ended** when it ended without
+  a stop (`last_exited`, `last_exit_code` in its saved settings), for the last
+  session. A process adopted after a restart has no exit code to read.
+- **Not modelled:** a day's open P&L at its close is never stored, so a day
+  that ended holding a position shows its closed trades only. Today's orders
+  and trades are the Sandbox's current session.
+
 ### A Python strategy can trade a Sandbox account of its own, with settings of its own (fork)
 
 - **New: a strategy's own Sandbox account,** opened from its Schedule tab

@@ -200,15 +200,19 @@ export const pythonStrategyApi = {
     })
     return response.data.capital
   },
-  /** Give a strategy a Sandbox account of its own, opened with ``capital``. */
+  /**
+   * Give a strategy a Sandbox account of its own, opened with ``capital``. Its
+   * fills are charged unless ``charges`` is false, chosen once, here.
+   */
   bindAccount: async (
     strategyId: string,
     label: string,
-    capital: number
+    capital: number,
+    charges = true
   ): Promise<StrategyAccount> => {
     const response = await webClient.post<{ account: StrategyAccount }>(
       `/python/account/${strategyId}`,
-      { label, capital }
+      { label, capital, charges }
     )
     return response.data.account
   },

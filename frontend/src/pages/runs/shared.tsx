@@ -4,26 +4,31 @@
 
 import { type ReactNode, useMemo } from 'react'
 import { Link, useLocation } from 'react-router'
-import type { Run, RunEvent, RunStatus } from '@/api/runs'
+import type { LastSession, Money3, Run, RunEvent, RunStatus } from '@/api/runs'
 import { STATUS_LABEL } from '@/api/runs'
 import { Badge } from '@/components/ui/badge'
 import { cn, makeFormatCurrency } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
 
 const TABS = [
-  { href: '/python', label: 'Strategies' },
   { href: '/runs', label: 'Runs' },
-  { href: '/runs/pnl', label: 'P&L' },
-  { href: '/runs/compare', label: 'Compare' },
+  { href: '/runs/pnl', label: 'P&L calendar' },
+  { href: '/runs/scenarios', label: 'Scenarios' },
+  { href: '/runs/compare', label: 'Compare scenarios' },
   { href: '/runs/accounts', label: 'Accounts' },
 ]
 
-/** Strategies keeps the scripts; a Run trades some of them; P&L reads them all. */
+/** A scenario's own pages (/runs/12, /runs/new, /runs/12/edit) sit under its tab. */
+const SCENARIO_PAGE = /^\/runs\/(\d+|new)(\/|$)/
+
+/** Runs: each strategy with an account of its own; Scenarios: strategies copied together. */
 export function RunsNav() {
   const { pathname } = useLocation()
-  const current = TABS.filter((t) => pathname === t.href || pathname.startsWith(`${t.href}/`)).sort(
-    (a, b) => b.href.length - a.href.length
-  )[0]?.href
+  const current = SCENARIO_PAGE.test(pathname)
+    ? '/runs/scenarios'
+    : TABS.filter((t) => pathname === t.href || pathname.startsWith(`${t.href}/`)).sort(
+        (a, b) => b.href.length - a.href.length
+      )[0]?.href
   return (
     <nav aria-label="Runs" className="flex flex-wrap gap-1 border-b pb-2">
       {TABS.map((tab) => (
@@ -148,5 +153,118 @@ export function Kpi({
       <p className={cn('mt-1 text-xl font-semibold tabular-nums', className)}>{value}</p>
       {hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
     </div>
+  )
+}
+
+/** An account's money movements, as the Accounts tab and a run's Money tab name them. */
+export const EVENT_LABEL: Record<string, string> = {
+  open: 'Opened',
+  deposit: 'Added',
+  withdraw: 'Taken out',
+  transfer: 'Moved by the P&L policy',
+  charges: 'Charges on a fill',
+  close: 'Closed',
+}
+
+// --------------------------------------------------------------------------- //
+// Runs of strategies with an account of their own
+// --------------------------------------------------------------------------- //
+
+const STRATEGY_STATUS: Record<string, string> = {
+  running: 'Running',
+  error: 'Error',
+  scheduled: 'Scheduled',
+  paused: 'Paused',
+  stopped: 'Stopped',
+  manually_stopped: 'Stopped by hand',
+}
+
+export function StrategyStatusBadge({ status, message }: { status: string; message?: string }) {
+  const variant =
+    status === 'running' ? 'default' : status === 'error' ? 'destructive' : 'secondary'
+  return (
+    <Badge variant={variant} title={message}>
+      {STRATEGY_STATUS[status] ?? status}
+    </Badge>
+  )
+}
+
+/** A day as the trader reads it: 04 Dec. */
+export function shortDate(iso: string | null): string {
+  if (!iso) return '-'
+  return new Date(`${iso.slice(0, 10)}T00:00:00`).toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+  })
+}
+
+const ENDED: Record<LastSession['ended'], string> = {
+  running: 'running now',
+  error: 'stopped with an error',
+  failed: 'ended early with an error',
+  ended: 'ended by itself before its stop time',
+  by_hand: 'stopped by hand',
+  on_schedule: 'stopped on schedule',
+  never: 'never run',
+}
+
+/**
+ * The last session in words: when, what it made after charges, how it ended,
+ * and its error text when it reported one. "No session today" is its own
+ * line, apart from a session that ran without a trade.
+ */
+export function describeLastSession(
+  last: LastSession,
+  money: (v: number) => string
+): { headline: string; detail: string | null; noSessionToday: boolean } {
+  const noSessionToday = last.today === 'no_session'
+  if (last.ended === 'never' || !last.date) {
+    return { headline: 'Never run', detail: last.error, noSessionToday }
+  }
+  const result = last.traded ? `net ${money(last.net)}` : 'ran, no trade'
+  // The host keeps no time for its error, so it is shown as where things stand
+  // now, never as how the last session ended: it may be a later start refused.
+  if (last.ended === 'error') {
+    return {
+      headline: `${shortDate(last.date)}: ${result}. Now ${ENDED.error}`,
+      detail: last.error,
+      noSessionToday,
+    }
+  }
+  const how =
+    last.ended === 'failed' && last.exit_code != null
+      ? `${ENDED.failed} (exit code ${last.exit_code})`
+      : ENDED[last.ended]
+  return {
+    headline: `${shortDate(last.date)}: ${result}, ${how}`,
+    detail: last.error,
+    noSessionToday,
+  }
+}
+
+export function LastSessionText({ last }: { last: LastSession }) {
+  const money = useMoney()
+  const { headline, detail, noSessionToday } = describeLastSession(last, money)
+  return (
+    <div className="space-y-0.5">
+      {noSessionToday && <p className="font-medium text-amber-600">No session today</p>}
+      <p className={cn(noSessionToday && 'text-xs text-muted-foreground')}>{headline}</p>
+      {detail && <p className="text-xs text-destructive">{detail}</p>}
+    </div>
+  )
+}
+
+/** Gross, charges and net, side by side. */
+export function MoneyParts({ value, className }: { value: Money3; className?: string }) {
+  const money = useMoney()
+  return (
+    <span className={cn('tabular-nums', className)}>
+      <span className={tone(value.gross)}>{money(value.gross)}</span>
+      <span className="text-muted-foreground"> gross, </span>
+      <span>{money(value.charges)}</span>
+      <span className="text-muted-foreground"> charges, </span>
+      <span className={cn('font-semibold', tone(value.net))}>{money(value.net)}</span>
+      <span className="text-muted-foreground"> net</span>
+    </span>
   )
 }

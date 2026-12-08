@@ -568,6 +568,16 @@ def react_runs_accounts():
     return serve_react_app()
 
 
+@react_bp.route("/runs/scenarios", strict_slashes=False)
+def react_runs_scenarios():
+    return serve_react_app()
+
+
+@react_bp.route("/runs/strategy/<strategy_id>", strict_slashes=False)
+def react_runs_strategy(strategy_id):
+    return serve_react_app()
+
+
 @react_bp.route("/runs/<int:run_id>", strict_slashes=False)
 def react_run_detail(run_id):
     return serve_react_app()

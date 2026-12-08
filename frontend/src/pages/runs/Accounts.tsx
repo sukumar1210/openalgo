@@ -19,7 +19,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
-import { Kpi, RunsNav, tone, useMoney } from './shared'
+import { EVENT_LABEL, Kpi, RunsNav, tone, useMoney } from './shared'
 
 const KIND_LABEL: Record<AccountRow['kind'], string> = {
   member: "A strategy's, in a Run",
@@ -28,20 +28,12 @@ const KIND_LABEL: Record<AccountRow['kind'], string> = {
   strategy: "A strategy's own",
 }
 
-const EVENT_LABEL: Record<string, string> = {
-  open: 'Opened',
-  deposit: 'Added',
-  withdraw: 'Taken out',
-  transfer: 'Moved by the P&L policy',
-  charges: 'Charges on a fill',
-  close: 'Closed',
-}
-
 export default function Accounts() {
   const money = useMoney()
   const overview = useQuery({ queryKey: runKeys.accounts(), queryFn: getAccounts })
   const [token, setToken] = useState<string | null>(null)
-  const rows = overview.data?.accounts ?? []
+  // A strategy's own account is on its run page (Runs tab): one place for each number.
+  const rows = (overview.data?.accounts ?? []).filter((a) => a.kind !== 'strategy')
   const chosen = rows.find((a) => a.token === token)
 
   return (
@@ -50,9 +42,14 @@ export default function Accounts() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Accounts</h1>
         <p className="text-muted-foreground">
-          Money of its own inside one Sandbox: a Run's strategies each trade an account (or a shared
-          Run one between them), and each source trades its own. Strategies started from Strategies
-          trade the main account, unless given an account of their own on their schedule page.
+          Money of its own inside one Sandbox: a scenario's strategies each trade an account (or a
+          shared scenario one between them), and each source trades its own. Strategies started from
+          Python Strategies trade the main account. A strategy with an account of its own is listed
+          under{' '}
+          <Link to="/runs" className="font-medium text-primary hover:underline">
+            Runs
+          </Link>
+          , with its account on its own page.
         </p>
       </div>
 

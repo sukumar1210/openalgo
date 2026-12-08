@@ -992,6 +992,7 @@ def _account_view(config: dict) -> dict | None:
         "label": account["label"],
         "status": account["status"],
         "starting_capital": account["starting_capital"],
+        "charges": account["charges"],
         "equity": float(value) if value is not None else None,
     }
 
@@ -1762,11 +1763,18 @@ def cleanup_dead_processes():
                 # Close log file handle safely
                 close_log_handle_safely(info)
 
+        ended_at = get_ist_time().isoformat()
         for strategy_id in dead_strategies:
-            del RUNNING_STRATEGIES[strategy_id]
+            process = RUNNING_STRATEGIES.pop(strategy_id)["process"]
             if strategy_id in STRATEGY_CONFIGS:
                 STRATEGY_CONFIGS[strategy_id]["is_running"] = False
                 STRATEGY_CONFIGS[strategy_id]["pid"] = None
+                # It ended on its own, not by a stop: how, for the Runs pages' last session.
+                # A process adopted after a restart (psutil) has no exit code to read.
+                STRATEGY_CONFIGS[strategy_id]["last_exited"] = ended_at
+                STRATEGY_CONFIGS[strategy_id]["last_exit_code"] = (
+                    process.poll() if isinstance(process, subprocess.Popen) else None
+                )
 
         # Also check STRATEGY_CONFIGS for stale is_running flags
         # (e.g., after app restart, RUNNING_STRATEGIES is empty but config has is_running=True)
@@ -2990,7 +2998,7 @@ def set_mode_route(strategy_id):
         try:
             from services.research_hosted_service import open_sandbox_positions
 
-            held = open_sandbox_positions(strategy_id)
+            held = open_sandbox_positions(strategy_id, owner=config.get("user_id") or user_id)
         except Exception:
             logger.exception(
                 "Python strategy %s: could not read its Sandbox positions", strategy_id
@@ -3175,8 +3183,8 @@ def _account_refusal(e: Exception):
     return jsonify({"status": "error", "message": str(e)}), 400
 
 
-def _main_book_refusal(strategy_id: str):
-    """A refusal while the strategy still holds anything in the main Sandbox book, else None.
+def _main_book_refusal(strategy_id: str, owner: str):
+    """A refusal while the strategy still holds anything in ``owner``'s main Sandbox book, else None.
 
     Once bound, its runs read only its own account. A position or a resting order
     left in the main book would keep working there with nothing watching it, and a
@@ -3185,8 +3193,8 @@ def _main_book_refusal(strategy_id: str):
     try:
         from services.research_hosted_service import open_sandbox_orders, open_sandbox_positions
 
-        held = open_sandbox_positions(strategy_id)
-        resting = open_sandbox_orders(strategy_id)
+        held = open_sandbox_positions(strategy_id, owner=owner)
+        resting = open_sandbox_orders(strategy_id, owner=owner)
     except Exception:
         logger.exception("Python strategy %s: could not read its Sandbox book", strategy_id)
         return jsonify(
@@ -3251,14 +3259,21 @@ def bind_account_route(strategy_id):
         return jsonify(
             {"status": "error", "message": f"Enter a capital of at least Rs {MIN_CAPITAL:,}."}
         ), 400
-    held_refusal = _main_book_refusal(strategy_id)
+    # Charged by default, as every account is. Off keeps a run comparable with the main
+    # book, which is never charged; it is chosen once, when the account opens.
+    charges = body.get("charges", True)
+    if not isinstance(charges, bool):
+        return jsonify(
+            {"status": "error", "message": "Choose whether this account's fills are charged."}
+        ), 400
+    # One owner for the account and for every later lookup of it: a legacy strategy
+    # with no owner recorded takes the session user's, written below with the binding.
+    owner = config.get("user_id") or session.get("user")
+    held_refusal = _main_book_refusal(strategy_id, owner)
     if held_refusal:
         return held_refusal
     from database.sandbox_db import SandboxAccount
 
-    # One owner for the account and for every later lookup of it: a legacy strategy
-    # with no owner recorded takes the session user's, written below with the binding.
-    owner = config.get("user_id") or session.get("user")
     if SandboxAccount.query.filter_by(
         owner=owner, kind="strategy", label=label, status="active"
     ).first():
@@ -3266,7 +3281,7 @@ def bind_account_route(strategy_id):
             {"status": "error", "message": f"An open Sandbox account is already named {label}."}
         ), 409
     try:
-        account = accounts.create(owner, label, capital, "strategy")
+        account = accounts.create(owner, label, capital, "strategy", charges=charges)
     except accounts.AccountError as e:
         return _account_refusal(e)
     binding = {"account_token": account["token"], "mode": SANDBOX, "user_id": owner}
@@ -3902,6 +3917,15 @@ def _capital_today(strategy_id: str, config: dict) -> float | None:
         return None
 
 
+def strategy_status(config: dict) -> tuple[str, str]:
+    """A strategy's status and its message, as its pages show it: running, error, or its schedule's state."""
+    if config.get("is_running"):
+        return "running", "Running"
+    if config.get("error_message"):
+        return "error", config["error_message"]
+    return get_schedule_status(config)
+
+
 def _symbol_list_of(config: dict, lists: dict) -> dict | None:
     """The strategy's chosen list, as its pages show it."""
     chosen = lists.get(config.get("symbol_list") or "")
@@ -3923,15 +3947,7 @@ def api_get_strategies():
     for strategy_id, config in _copy_strategy_configs():
         if is_source_config(config):
             continue  # a Run's source, shown with its Run
-        # Determine status with detailed schedule info
-        if config.get("is_running"):
-            status = "running"
-            status_message = "Running"
-        elif config.get("error_message"):
-            status = "error"
-            status_message = config.get("error_message")
-        else:
-            status, status_message = get_schedule_status(config)
+        status, status_message = strategy_status(config)
 
         strategies.append(
             {

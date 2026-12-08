@@ -184,6 +184,7 @@ export default function SchedulePythonStrategy() {
         />
         <StrategyAccountCard
           strategy={strategy}
+          showRunLink
           onChanged={(account) =>
             setStrategy({ ...strategy, account, mode: account ? 'sandbox' : strategy.mode })
           }
@@ -232,6 +233,7 @@ export default function SchedulePythonStrategy() {
       />
       <StrategyAccountCard
         strategy={strategy}
+        showRunLink
         onChanged={(account) =>
           setStrategy({ ...strategy, account, mode: account ? 'sandbox' : strategy.mode })
         }

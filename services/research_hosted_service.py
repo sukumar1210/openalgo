@@ -561,12 +561,14 @@ def _learned_order_names(script_id: str) -> list[str]:
     return list(mine.learned_tags or []) if mine is not None else []
 
 
-def open_sandbox_positions(script_id: str) -> list[dict]:
-    """The script's open Sandbox positions, from every order it is known to have placed.
+def open_sandbox_positions(script_id: str, owner: str) -> list[dict]:
+    """The script's open positions in ``owner``'s main Sandbox book, from every order it is known to have placed.
 
     Its order names are learned first, so a run that ended moments ago counts.
     A name it shared with another script while both ran is never learned,
-    and positions under it are not found here.
+    and positions under it are not found here. Only the main book is read: a
+    Sandbox account of its own, or another's under the same order name, is a
+    book of its own (sandbox/accounts.py) and holds nothing this one has to close.
     """
     from database.sandbox_db import SandboxTrades
     from database.sandbox_db import db_session as sandbox_session
@@ -588,6 +590,7 @@ def open_sandbox_positions(script_id: str) -> list[dict]:
                 "timestamp": r.trade_timestamp,
             }
             for r in sandbox_session.query(SandboxTrades)
+            .filter(SandboxTrades.user_id == owner)
             .filter(SandboxTrades.strategy.in_([*tags, SQUARE_OFF_TAG]))
             .order_by(SandboxTrades.trade_timestamp, SandboxTrades.id)
         ]
@@ -597,8 +600,8 @@ def open_sandbox_positions(script_id: str) -> list[dict]:
     return [p for p in positions if p["quantity"]]
 
 
-def open_sandbox_orders(script_id: str) -> list[dict]:
-    """The script's resting Sandbox orders (open or trigger pending).
+def open_sandbox_orders(script_id: str, owner: str) -> list[dict]:
+    """The script's resting orders (open or trigger pending) in ``owner``'s main Sandbox book.
 
     Found by the same learned order names as open_sandbox_positions, with the same blind
     spot: a name it shared with another script while both ran is never learned.
@@ -618,6 +621,7 @@ def open_sandbox_orders(script_id: str) -> list[dict]:
                 "status": o.order_status,
             }
             for o in sandbox_session.query(SandboxOrders).filter(
+                SandboxOrders.user_id == owner,
                 SandboxOrders.strategy.in_(tags),
                 SandboxOrders.order_status.in_(("open", "trigger pending")),
             )
