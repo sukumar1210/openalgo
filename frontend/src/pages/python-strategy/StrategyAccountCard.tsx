@@ -59,16 +59,26 @@ export function StrategyAccountCard({
   const [charges, setCharges] = useState(true)
   const [amount, setAmount] = useState('')
   const [busy, setBusy] = useState(false)
+  // The last refusal, shown on the card: a toast in the Python Strategy category
+  // is dropped when that category is turned off, and the refusal with it.
+  const [problem, setProblem] = useState<string | null>(null)
   const running = strategy.status === 'running'
   const account = strategy.account?.status === 'active' ? strategy.account : null
 
   const act = async (work: () => Promise<void>) => {
     try {
+      setProblem(null)
       setBusy(true)
       await work()
     } finally {
       setBusy(false)
     }
+  }
+
+  const failed = (e: unknown, fallback: string) => {
+    const message = refusal(e, fallback)
+    setProblem(message)
+    showToast.error(message, 'pythonStrategy')
   }
 
   const open = () =>
@@ -83,7 +93,7 @@ export function StrategyAccountCard({
         onChanged(opened)
         showToast.success(`Opened ${opened.label} with ${money(Number(capital))}`, 'pythonStrategy')
       } catch (e) {
-        showToast.error(refusal(e, 'Could not open the account. Try again.'), 'pythonStrategy')
+        failed(e, 'Could not open the account. Try again.')
       }
     })
 
@@ -94,7 +104,7 @@ export function StrategyAccountCard({
         onChanged(updated)
         setAmount('')
       } catch (e) {
-        showToast.error(refusal(e, 'Could not move the money. Try again.'), 'pythonStrategy')
+        failed(e, 'Could not move the money. Try again.')
       }
     })
 
@@ -105,7 +115,7 @@ export function StrategyAccountCard({
         onChanged(null)
         showToast.success('Account closed. It trades the main Sandbox again.', 'pythonStrategy')
       } catch (e) {
-        showToast.error(refusal(e, 'Could not close the account. Try again.'), 'pythonStrategy')
+        failed(e, 'Could not close the account. Try again.')
       }
     })
 
@@ -251,9 +261,15 @@ export function StrategyAccountCard({
             <p id="account-label-hint" className="basis-full text-xs text-muted-foreground">
               Name: lowercase letters, digits and underscores. Charge fills: brokerage and taxes
               come off each fill, as the main Sandbox book does not; untick it to compare with the
-              main book's history. Both are fixed once it opens.
+              main book's history. Both are fixed once it opens. Capital: at least 10,000, in steps
+              of 1,000.
             </p>
           </form>
+        )}
+        {problem && (
+          <p role="alert" className="text-sm text-destructive">
+            {problem}
+          </p>
         )}
       </CardContent>
     </Card>

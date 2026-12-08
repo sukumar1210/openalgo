@@ -8,6 +8,23 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Python Strategies: a new upload starts nothing by itself (fork)
+
+- **Changed: a strategy uploaded at Python Strategies is saved stopped.** It no
+  longer starts at its default time on the next weekday. Press Start to run it,
+  in the mode set on its page (Live by default); from then on its schedule
+  starts it on its scheduled days, as before. Strategies uploaded before this
+  release keep their state. This makes room for Runs to give each strategy a
+  schedule of its own.
+- **Known wording:** a new upload reads "Manually stopped - click Start to
+  resume", and its upload message still says it was uploaded with a schedule,
+  although nobody stopped it.
+- **Fixed: a refused action on a strategy's Sandbox account card could look
+  like nothing happened.** Opening, adding money, taking money out and closing
+  now show why they were refused on the card itself, even when Python Strategy
+  alerts are turned off. The card also says capital is at least 10,000, in
+  steps of 1,000.
+
 ### Runs: one page for every strategy trading a Sandbox account of its own (fork)
 
 - **New: Runs in the top bar.** `/runs` now lists every Python strategy that

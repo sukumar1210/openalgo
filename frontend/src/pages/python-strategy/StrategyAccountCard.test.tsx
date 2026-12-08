@@ -8,6 +8,14 @@ vi.mock('@/api/python-strategy', () => ({
   pythonStrategyApi: { bindAccount: vi.fn(), fundAccount: vi.fn(), closeAccount: vi.fn() },
 }))
 
+// Toasts render nothing here, as when the Python Strategy alert category is off:
+// a refusal must still be read on the card itself.
+vi.mock('@/utils/toast', () => ({
+  showToast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
+}))
+
+const refused = (message: string) => ({ response: { data: { message } } })
+
 function strategy(overrides: Partial<PythonStrategy>): PythonStrategy {
   return {
     id: 'alpha',
@@ -104,5 +112,67 @@ describe('StrategyAccountCard', () => {
     expect(screen.getByLabelText('Amount')).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Close account' })).toBeDisabled()
     expect(screen.getByText('Stop the strategy to change this.')).toBeInTheDocument()
+  })
+
+  describe('shows a refusal on the card, with toasts off', () => {
+    it('when an open is refused', async () => {
+      vi.mocked(pythonStrategyApi.bindAccount).mockRejectedValueOnce(
+        refused('An account named alpha already exists.')
+      )
+      render(<StrategyAccountCard strategy={strategy({})} onChanged={vi.fn()} />)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Open account' }))
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'An account named alpha already exists.'
+      )
+    })
+
+    it('when adding or taking out money is refused', async () => {
+      vi.mocked(pythonStrategyApi.fundAccount)
+        .mockRejectedValueOnce(refused('Only 1,00,000 is free to take out.'))
+        .mockRejectedValueOnce(refused('Sandbox accounts are turned off.'))
+      render(<StrategyAccountCard strategy={strategy({ account: ACCOUNT })} onChanged={vi.fn()} />)
+      fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '200000' } })
+
+      fireEvent.click(screen.getByRole('button', { name: 'Take money out' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Only 1,00,000 is free to take out.'
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add money' }))
+      await waitFor(() =>
+        expect(screen.getByRole('alert')).toHaveTextContent('Sandbox accounts are turned off.')
+      )
+    })
+
+    it('when a close is refused', async () => {
+      vi.mocked(pythonStrategyApi.closeAccount).mockRejectedValueOnce(
+        refused('It still holds a position. Close it first.')
+      )
+      render(<StrategyAccountCard strategy={strategy({ account: ACCOUNT })} onChanged={vi.fn()} />)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Close account' }))
+      const confirm = await screen.findAllByRole('button', { name: 'Close account' })
+      fireEvent.click(confirm[confirm.length - 1])
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'It still holds a position. Close it first.'
+      )
+    })
+
+    it('and clears it when the next attempt starts', async () => {
+      vi.mocked(pythonStrategyApi.fundAccount)
+        .mockRejectedValueOnce(refused('Sandbox accounts are turned off.'))
+        .mockResolvedValueOnce({ ...ACCOUNT, equity: 600000 })
+      render(<StrategyAccountCard strategy={strategy({ account: ACCOUNT })} onChanged={vi.fn()} />)
+      fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '100000' } })
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add money' }))
+      expect(await screen.findByRole('alert')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add money' }))
+      await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+    })
   })
 })
