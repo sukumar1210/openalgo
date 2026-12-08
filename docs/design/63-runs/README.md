@@ -208,6 +208,48 @@ Scenarios, Compare scenarios and Accounts. Code:
 The Strategy Dashboard (`/strategy-dashboard`) stays: its per-strategy
 ledgers have no place on the P&L page, which links to it.
 
+## Runtime status
+
+An algo-trading runtime reports its own health in a small file, and OpenAlgo
+only reads it (`services/run_status.py`). A runtime is never healthy by
+default: anything the reader cannot vouch for reads as unknown. Nothing reads
+processes, because a process that is running is not a session that is healthy.
+
+**The file.** `paper_data/runs_status/<ALGO_PAPER_RUN>.json`, written
+atomically (a temporary file, then a rename): every 60 seconds and on every
+stage change from about 09:16, and once more when the session ends. In the
+container that is `/app/paper_data/runs_status`; a development checkout has no
+such directory, and every runtime reads as unknown.
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `schema` | integer | yes | 1 |
+| `run` | string | yes | Equals the file name without `.json` |
+| `written_at` | ISO 8601 time with offset | yes | When the file was written |
+| `valid_until` | ISO 8601 time with offset | yes | Live: `written_at` + 180 s. Final: 09:17 IST on the next NSE trading day. |
+| `health` | `ok`, `warning` or `fault` | yes | The runtime's own verdict. A session that sent no order is never `ok`. |
+| `message` | string | yes | One sentence for a trader, written by algo-trading. A final file's names the date. |
+| `since` | ISO 8601 time with offset | no | When the current health began |
+
+**What the reader shows**, `read(name, now)` returning `{state, message, as_of}`:
+
+| Condition | State | Shown |
+| --- | --- | --- |
+| A name outside `[A-Za-z0-9_-]{1,64}` (checked before any path is built), no file, a file over 4 KB, unreadable, not JSON or cut off | unknown | "Unknown: no status reported" |
+| `schema` not 1, `run` not the file name, a required field missing or of the wrong type, a time without an offset, `health` not one of the three, `written_at` later than now | unknown | "Unknown: no status reported" |
+| `valid_until` earlier than now, or more than 7 days after `written_at` | unknown | "Unknown: last report 10:15", or "Unknown: last report 8 Dec 15:10" when written on an earlier day |
+| Otherwise `ok` | healthy | "Healthy: <message>" |
+| Otherwise `warning` or `fault` | warning, fault | "Warning since 10:02: <message>" (or "Fault ..."); "Warning: <message>" when `since` is absent or unreadable |
+
+- Times are shown in IST.
+- A message longer than 200 characters is cut to 197 and ends "...".
+- The 7-day cap guards against a writer fault: a Friday final file is valid for
+  about 65 hours, longer over a holiday.
+- Every failure is logged at debug level only: a cut-off file is expected from
+  a killed writer, and pages read each file on every refresh.
+- A Run's row shows the worst of its members' states: fault, then warning,
+  then unknown, then healthy (`worst`).
+
 ## Not yet
 
 - Members trade NSE and BSE equity intraday only.
