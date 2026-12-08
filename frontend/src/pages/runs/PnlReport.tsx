@@ -1,8 +1,10 @@
 // pages/runs/PnlReport.tsx
 // The P&L of whatever is asked for (Runs, one strategy within a Run, the main
 // account, strategies outside Runs), from /runs/api/pnl: the headline figures,
-// the charts, a calendar of days and every day as a table. Every figure is
-// after charges and comes from the accounts, so it agrees with their balances.
+// the charts, a calendar of days and every day as a table. Net is after
+// charges. A Run's accounts pay theirs; the main Sandbox account is never
+// charged, so its charges are modelled and its balance moves by the gross:
+// "Account P&L" is what the balances moved by, and "Capital now" follows it.
 
 import { useQuery } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
@@ -148,6 +150,7 @@ export function PnlReport({
   const combined = data.data?.combined
   const daily = combined?.daily ?? []
   const s = combined?.summary
+  const note = data.data?.note
   const rows = useMemo(() => dayRows(series), [series])
   const colorOf = (key: string) => COLORS[series.findIndex((x) => x.key === key) % COLORS.length]
 
@@ -177,6 +180,13 @@ export function PnlReport({
   }
 
   const last = daily[daily.length - 1]
+  const charged = combined.charged ?? null
+  const chargesHint =
+    charged === false
+      ? 'modelled: the main Sandbox account is never charged'
+      : charged === true
+        ? 'paid by the accounts'
+        : "paid by the Runs' accounts, modelled for the main account"
   const lines: SeriesSpec[] =
     view === 'combined' || series.length === 1
       ? [
@@ -212,9 +222,15 @@ export function PnlReport({
     <div className="space-y-6">
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Kpi
-          label="Net, after charges"
+          label={charged === false ? 'Net, after modelled charges' : 'Net, after charges'}
           value={money(s?.total_pnl ?? 0)}
           className={tone(s?.total_pnl)}
+        />
+        <Kpi
+          label="Account P&L"
+          value={money(s?.account_pnl ?? 0)}
+          className={tone(s?.account_pnl)}
+          hint={charged === false ? 'before charges' : 'what the balances moved by'}
         />
         <Kpi
           label="Return on opening capital"
@@ -226,7 +242,7 @@ export function PnlReport({
           value={`${money(s?.max_drawdown ?? 0)} · ${formatPct(s?.max_drawdown_pct)}`}
         />
         <Kpi label="Days won" value={`${s?.winning_days ?? 0} of ${s?.days ?? 0}`} />
-        <Kpi label="Charges" value={money(s?.charges ?? 0)} />
+        <Kpi label="Charges" value={money(s?.charges ?? 0)} hint={chargesHint} />
         <Kpi
           label="Best and worst day"
           value={`${money(s?.best_day ?? 0)} / ${money(s?.worst_day ?? 0)}`}
@@ -234,10 +250,11 @@ export function PnlReport({
         <Kpi label="Trades" value={s?.trades ?? 0} />
         <Kpi
           label="Capital now"
-          value={money(last.opening + last.net)}
+          value={money(s?.capital_now ?? last.opening + (last.account ?? last.net))}
           hint={`after ${last.date}`}
         />
       </div>
+      {note && <p className="text-sm text-muted-foreground">{note}</p>}
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">

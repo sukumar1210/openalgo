@@ -573,7 +573,20 @@ def test_a_shared_runs_strategies_are_split_by_their_order_names(world, monkeypa
     assert alpha["daily"][0]["charges"] > 0 and beta["daily"][0]["charges"] > 0
     assert [alpha["daily"][0]["opening"], beta["daily"][0]["opening"]] == [300000.0, 200000.0]
     assert whole["daily"][0]["trades"] == 2
-    assert data["combined"]["daily"][0]["trades"] == 4  # everything asked for, added up
+    # The Run holds both strategies: chosen with it, they are counted once, in it.
+    assert data["combined"]["daily"][0]["trades"] == 2
+    assert data["combined"]["summary"]["basis"] == whole["summary"]["basis"] == 500000.0
+    assert data["note"] == (
+        f"{alpha['name']}, {beta['name']} are already part of {whole['name']}, "
+        "so they are counted once, in it."
+    )
+    # On their own, two strategies of one Shared Run share its capital: their
+    # shares add up to it, and their P&L to the Run's.
+    apart = run_service.pnl(world.owner, members=[(run["id"], s) for s in seats])
+    assert apart["note"] is None
+    assert apart["combined"]["summary"]["basis"] == 500000.0
+    # Charges are worked out per strategy's fills, so they can differ by paise.
+    assert apart["combined"]["daily"][0]["net"] == pytest.approx(whole["daily"][0]["net"], abs=0.01)
 
 
 def _trade(principal, strategy, action, quantity, price, day):
@@ -600,6 +613,88 @@ def test_the_main_account_is_everything_it_traded_manual_orders_too(world, monke
     (day,) = series["daily"]
     assert (day["pnl"], day["trades"]) == (50.0, 4)
     assert day["net"] == pytest.approx(50.0 - day["charges"]) and day["charges"] > 0
+
+
+#: Three strategies outside Runs on one main Sandbox account of 5,00,000, over
+#: two days, gross by hand: day one -8,944 (res1) and +100 (res1_1330), day two
+#: +4,406.12 (res1) and -50 (res1_trail3).
+SHARED_MAIN = [
+    ("res1", DAY1, 100, 1000, 910.56),
+    ("res1_1330", DAY1, 10, 100, 110),
+    ("res1", DAY2, 4, 1000, 2101.53),
+    ("res1_trail3", DAY2, 10, 100, 95),
+]
+
+
+def _main_account_of_three(world, monkeypatch):
+    import services.research_hosted_service as hosted
+
+    monkeypatch.setattr(hosted, "sandbox_money", lambda: (500000.0, 1))
+    for tag, day, quantity, bought, sold in SHARED_MAIN:
+        _trade(world.owner, tag, "BUY", quantity, bought, day)
+        _trade(world.owner, tag, "SELL", quantity, sold, day)
+    return ["name:res1", "name:res1_1330", "name:res1_trail3"]
+
+
+def test_strategies_sharing_the_main_account_share_its_one_capital(world, monkeypatch):
+    """Three strategies on one 5,00,000 account open with 5,00,000, not 15,00,000."""
+    from services import run_service
+
+    keys = _main_account_of_three(world, monkeypatch)
+    data = run_service.pnl(world.owner, strategies=keys)
+    res1 = next(one for one in data["series"] if one["key"] == "name:res1")
+    combined = data["combined"]
+
+    # Each is measured on the account's capital, never on one of its own.
+    assert {one["summary"]["basis"] for one in data["series"]} == {500000.0}
+    assert [d["opening"] for d in res1["daily"]] == pytest.approx([500000.0, 491056.0])
+    assert res1["summary"]["capital_now"] == pytest.approx(491056.0 + 4406.12)
+    # Together they open with it once, and the account's balance moves by the
+    # gross: the main account is never charged.
+    assert combined["summary"]["basis"] == 500000.0
+    assert [d["pnl"] for d in combined["daily"]] == pytest.approx([-8844.0, 4356.12])
+    assert [d["opening"] for d in combined["daily"]] == pytest.approx([500000.0, 491156.0])
+    assert combined["charged"] is False
+    assert combined["summary"]["account_pnl"] == pytest.approx(-4487.88)
+    assert combined["summary"]["capital_now"] == pytest.approx(495512.12)
+    # Net is after modelled charges, and the return is on the one capital.
+    net = combined["summary"]["total_pnl"]
+    assert net == pytest.approx(-4487.88 - combined["summary"]["charges"])
+    assert combined["summary"]["charges"] > 0
+    assert combined["summary"]["return_pct"] == pytest.approx(net / 500000 * 100)
+    assert data["note"] is None
+
+
+def test_the_main_account_chosen_with_its_strategies_counts_their_pnl_once(world, monkeypatch):
+    from services import run_service
+
+    keys = _main_account_of_three(world, monkeypatch)
+    alone = run_service.pnl(world.owner, main=True)["combined"]
+    data = run_service.pnl(world.owner, main=True, strategies=keys)
+
+    assert data["combined"]["summary"]["trades"] == alone["summary"]["trades"] == 8
+    assert data["combined"]["summary"]["total_pnl"] == pytest.approx(alone["summary"]["total_pnl"])
+    assert data["combined"]["summary"]["basis"] == 500000.0
+    assert data["combined"]["summary"]["capital_now"] == pytest.approx(495512.12)
+    assert data["note"] == (
+        "res1, res1_1330, res1_trail3 are already part of Main Sandbox account, "
+        "so they are counted once, in it."
+    )
+
+
+def test_a_runs_capital_now_is_what_it_opened_the_last_day_with_plus_that_day(world, monkeypatch):
+    """A Run's accounts pay their charges: its balance moves by the net."""
+    from services import run_service
+
+    run = _start(world, _create(world), monkeypatch)
+    alpha = run["version"]["members"][0]
+    _trade(run["accounts"][alpha["seat"]], alpha["order_name"], "BUY", 10, 100, DAY1)
+    _trade(run["accounts"][alpha["seat"]], alpha["order_name"], "SELL", 10, 110, DAY1)
+    (series,) = run_service.pnl(world.owner, runs=[run["id"]])["series"]
+    (day,) = series["daily"]
+    assert series["charged"] is True
+    assert day["account"] == day["net"]
+    assert series["summary"]["capital_now"] == pytest.approx(day["opening"] + day["net"])
 
 
 def test_a_shared_members_capital_each_day_is_its_share_that_day(world, monkeypatch):

@@ -998,20 +998,136 @@ def _shared_member_daily(run, seat: str, start, end) -> list[dict]:
     return out
 
 
-def _series(key: str, name: str, kind: str, daily: list[dict], basis: float) -> dict:
+#: The book of the main Sandbox account: the account itself and every strategy
+#: outside Runs, which all trade it. Strategy accounts of their own are retired.
+MAIN_BOOK = "main"
+
+
+def _series(
+    key: str,
+    name: str,
+    kind: str,
+    daily: list[dict],
+    basis: float,
+    *,
+    book: str | None = None,
+    part_of: str | None = None,
+    charged: bool | None = True,
+) -> dict:
+    """One line of the P&L report.
+
+    ``book`` names the money the line is drawn from: lines of one book share
+    one capital, which the combined line counts once. ``part_of`` is the key of
+    the line this one is a part of (a strategy of the main account, a strategy
+    of a Run), so a combined line holding both counts its P&L once. ``charged``
+    says whether the account paid the charges (a Run's accounts) or they are only
+    modelled (the main account is never charged); None when it is a mix.
+    """
     from services.strategy_performance_service import daily_summary
 
     total = 0.0
     for day in daily:
         total += day["net"]
         day["cumulative"] = total
+        # What the account's balance moved by: after charges only if it paid them.
+        day.setdefault("account", day["net"] if charged else day["pnl"])
     return {
         "key": key,
         "name": name,
         "kind": kind,
+        "book": book or key,
+        "part_of": part_of,
+        "charged": charged,
         "daily": daily,
-        "summary": daily_summary(daily, basis),
+        "summary": {
+            **daily_summary(daily, basis),
+            "basis": basis,
+            # What the trades moved the balance by, and the capital they leave.
+            "account_pnl": sum(day["account"] for day in daily),
+            "capital_now": daily[-1]["opening"] + daily[-1]["account"] if daily else basis,
+        },
     }
+
+
+def _compounded(daily: list[dict], capital: float) -> list[dict]:
+    """Each day's opening in the main account's book: its capital plus what it made earlier in the window.
+
+    The main account is never charged, so its balance moves by the gross. A
+    constant opening made a day's "capital now" the capital plus that one day.
+    """
+    so_far = 0.0
+    for day in daily:
+        day["opening"] = capital + so_far
+        day["transfer"] = 0.0
+        so_far += day["pnl"]
+    return daily
+
+
+def _combined(series: list[dict], capital: float) -> tuple[dict, str | None]:
+    """Everything chosen, added up: each P&L once and each book's capital once.
+
+    A line that is part of another chosen line (a strategy of the main account
+    chosen with the account, a strategy of a Run chosen with the Run) is left
+    out, or its P&L would be counted twice; the note says so. The main
+    account's strategies share its one capital, so their book opens with that
+    capital once, not once per strategy.
+    """
+    keys = {one["key"] for one in series}
+    counted = [one for one in series if one["part_of"] not in keys]
+    left_out: dict[str, list[str]] = {}
+    for one in series:
+        if one["part_of"] in keys:
+            left_out.setdefault(one["part_of"], []).append(one["name"])
+    names = {one["key"]: one["name"] for one in series}
+    note = " ".join(
+        f"{', '.join(parts)} {'is' if len(parts) == 1 else 'are'} already part of "
+        f"{names[whole]}, so {'it is' if len(parts) == 1 else 'they are'} counted once, in it."
+        for whole, parts in left_out.items()
+    )
+
+    fields = ("pnl", "charges", "net", "trades", "account")
+    by_day: dict[str, dict] = {}
+    basis = 0.0
+    books: dict[str, list[dict]] = {}
+    for one in counted:
+        books.setdefault(one["book"], []).append(one)
+    for book, lines in books.items():
+        days: dict[str, dict] = {}
+        for one in lines:
+            for day in one["daily"]:
+                sum_ = days.setdefault(
+                    day["date"],
+                    {"date": day["date"], "opening": 0.0, "transfer": 0.0,
+                     **dict.fromkeys(fields, 0)},
+                )  # fmt: skip
+                for field in fields:
+                    sum_[field] += day.get(field) or 0
+                if book != MAIN_BOOK:  # one line per book: its own opening and transfer
+                    sum_["opening"] += day["opening"]
+                    sum_["transfer"] += day.get("transfer") or 0
+        ordered = [days[d] for d in sorted(days)]
+        if book == MAIN_BOOK:
+            _compounded(ordered, capital)
+        basis += ordered[0]["opening"] if ordered else 0.0
+        for day in ordered:
+            sum_ = by_day.setdefault(
+                day["date"],
+                {"date": day["date"], "opening": 0.0, "transfer": 0.0, **dict.fromkeys(fields, 0)},
+            )
+            for field in ("opening", "transfer", *fields):
+                sum_[field] += day[field]
+    charged = {one["charged"] for one in counted}
+    return (
+        _series(
+            "combined",
+            "Combined",
+            "combined",
+            [by_day[d] for d in sorted(by_day)],
+            basis,
+            charged=charged.pop() if len(charged) == 1 else None,
+        ),
+        note or None,
+    )
 
 
 def pnl(owner: str, *, runs=(), members=(), main=False, strategies=(), start=None, end=None):
@@ -1048,45 +1164,59 @@ def pnl(owner: str, *, runs=(), members=(), main=False, strategies=(), start=Non
         basis = daily[0]["opening"] if daily else 0.0
         series.append(
             _series(
-                f"member:{run.id}:{seat}", f"{run.name} / {member.label}", "member", daily, basis
+                f"member:{run.id}:{seat}",
+                f"{run.name} / {member.label}",
+                "member",
+                daily,
+                basis,
+                part_of=f"run:{run.id}",
             )
         )
+    capital, _leverage = sandbox_money()
     if main:
         # The account's own book: untagged orders are in it too, and positions
         # two strategies hold in one symbol net as the account holds them.
         trades = sandbox_trades(owner)
-        capital, _leverage = sandbox_money()
         daily = [
-            {**d, "opening": capital, "transfer": 0.0}
+            d
             for d in daily_results(attribute(trades, {t["strategy"] for t in trades}), _today())
             if _in_window(d["date"], start, end)
         ]
-        series.append(_series("main", "Main Sandbox account", "main", daily, capital))
+        series.append(
+            _series(
+                "main",
+                "Main Sandbox account",
+                "main",
+                _compounded(daily, capital),
+                capital,
+                book=MAIN_BOOK,
+                charged=False,
+            )
+        )
     if strategies:
+        # Every strategy outside Runs trades the main account, so each is
+        # measured on that account's one capital, never on a capital of its own
+        # that three strategies sharing one account would count three times.
         seen = performance(owner, start, end)
         wanted = set(strategies)
         for row in seen["strategies"]:
             if row["key"] in wanted:
-                basis = row["summary"].get("start_capital") or seen["capital"]
-                daily = [{**d, "opening": basis, "transfer": 0.0} for d in row["daily"]]
-                series.append(_series(row["key"], row["name"], row["kind"], daily, basis))
+                daily = _compounded([dict(d) for d in row["daily"]], capital)
+                series.append(
+                    _series(
+                        row["key"],
+                        row["name"],
+                        row["kind"],
+                        daily,
+                        capital,
+                        book=MAIN_BOOK,
+                        part_of="main",
+                        charged=False,
+                    )
+                )
 
-    by_day: dict[str, dict] = {}
-    for one in series:
-        for day in one["daily"]:
-            sum_ = by_day.setdefault(
-                day["date"],
-                {"date": day["date"], "opening": 0.0, "transfer": 0.0, "pnl": 0.0,
-                 "charges": 0.0, "net": 0.0, "trades": 0},
-            )  # fmt: skip
-            for field in ("opening", "transfer", "pnl", "charges", "net", "trades"):
-                sum_[field] += day.get(field) or 0
-    combined_daily = [by_day[d] for d in sorted(by_day)]
-    basis = sum(s["daily"][0]["opening"] for s in series if s["daily"])
-    return {
-        "series": series,
-        "combined": _series("combined", "Combined", "combined", combined_daily, basis),
-    }
+    combined, note = _combined(series, capital)
+    return {"series": series, "combined": combined, "note": note}
 
 
 # --------------------------------------------------------------------------- #

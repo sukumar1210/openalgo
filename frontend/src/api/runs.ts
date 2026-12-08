@@ -167,6 +167,8 @@ export interface PnlDay {
   net: number
   trades: number
   cumulative: number
+  /** What the account's balance moved by: the net if it paid its charges, else the gross. */
+  account?: number
 }
 
 export interface PnlSeries {
@@ -174,12 +176,23 @@ export interface PnlSeries {
   name: string
   kind: 'run' | 'member' | 'main' | 'python' | 'module' | 'other' | 'combined' | 'backtest'
   daily: PnlDay[]
-  summary: PerformanceSummary
+  summary: PerformanceSummary & {
+    /** The capital the window opened with: each account's once. */
+    basis?: number
+    /** The sum of each day's `account`. */
+    account_pnl?: number
+    /** The last day's opening plus what that day moved the balance by. */
+    capital_now?: number
+  }
+  /** True when the accounts paid the charges, false when they are only modelled, null for a mix. */
+  charged?: boolean | null
 }
 
 export interface PnlData {
   series: PnlSeries[]
   combined: PnlSeries
+  /** Set when a choice was already part of another and was counted once. */
+  note?: string | null
 }
 
 export interface PnlQuery {
