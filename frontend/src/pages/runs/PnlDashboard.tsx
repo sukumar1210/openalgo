@@ -90,6 +90,8 @@ export default function PnlDashboard() {
   const [custom, setCustom] = useState({ from: '', to: '' })
   const [view, setView] = useState<View>('individual')
 
+  // The filter states a selection only once it knows every line it can list.
+  const loading = runs.isLoading || outside.isLoading || preferences.isLoading
   const traded = (runs.data ?? []).filter((r) => r.status !== 'draft')
   const lines: Line[] = [
     ...traded.map((r) => ({ key: `run:${r.id}`, label: r.name, group: 'Runs' })),
@@ -189,7 +191,8 @@ export default function PnlDashboard() {
             <LineFilter
               lines={lines}
               shown={shown}
-              disabled={preferences.isLoading || save.isPending}
+              loading={loading}
+              disabled={loading || save.isPending}
               onToggle={toggle}
               onSelectAll={() => keep([])}
               onUnselectAll={() => keep(lines.map((line) => line.key))}
@@ -285,7 +288,7 @@ export default function PnlDashboard() {
         </CardContent>
       </Card>
 
-      {preferences.isLoading ? (
+      {loading ? (
         <p className="py-10 text-center text-sm text-muted-foreground">Loading...</p>
       ) : selected.length === 0 ? (
         <p className="py-10 text-center text-sm text-muted-foreground">
@@ -301,6 +304,7 @@ export default function PnlDashboard() {
 function LineFilter({
   lines,
   shown,
+  loading,
   disabled,
   onToggle,
   onSelectAll,
@@ -308,6 +312,7 @@ function LineFilter({
 }: {
   lines: Line[]
   shown: (key: string) => boolean
+  loading: boolean
   disabled: boolean
   onToggle: (key: string) => void
   onSelectAll: () => void
@@ -319,7 +324,7 @@ function LineFilter({
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button variant="outline" size="sm" disabled={disabled}>
-          {filterLabel(count, lines.length)}
+          {loading ? 'Loading...' : filterLabel(count, lines.length)}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-72">

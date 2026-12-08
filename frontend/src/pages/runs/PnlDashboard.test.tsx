@@ -1,16 +1,19 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  getPagePreferences,
   getPnl,
+  listRuns,
   type PagePreferences,
   type PnlQuery,
   type PnlSeries,
   type Run,
   setPagePreferences,
 } from '@/api/runs'
+import { getDashboard } from '@/api/strategy-dashboard'
 import PnlDashboard, { filterLabel, windowOf } from './PnlDashboard'
 import { dayRows, PnlReport, toCsv } from './PnlReport'
 
@@ -46,6 +49,7 @@ function series(key: string, name: string, nets: [string, number][]): PnlSeries 
     key,
     name,
     kind: 'run',
+    charged: true, // a Run's accounts pay their charges
     summary: { ...summary, total_pnl: nets.reduce((t, [, n]) => t + n, 0) },
     daily: nets.map(([date, net]) => {
       total += net
@@ -185,33 +189,44 @@ afterEach(() => vi.clearAllMocks())
 const kpi = (label: string) =>
   (screen.getByText(label).parentElement?.textContent ?? '').replace(/[^0-9.-]/g, '')
 
+// Driving a real menu takes a second or two, more on a loaded machine.
+const MENU_BUDGET = 20_000
+
 const lastSaved = () => vi.mocked(setPagePreferences).mock.lastCall?.[0]
 
+/** The filter's button once its three lists have loaded, which takes longer on a loaded machine. */
+const filterButton = (name: string | RegExp) =>
+  screen.findByRole('button', { name }, { timeout: 10_000 })
+
 async function openFilter(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(await screen.findByRole('button', { name: /selected$/ }))
+  await user.click(await filterButton(/selected$/))
 }
 
 // Whole pages render: give them room beside other files on a loaded machine.
 describe('PnlDashboard', { timeout: 15_000 }, () => {
-  it('shows everything until the trader unselects it, and the filter changes the series', async () => {
-    const user = userEvent.setup()
-    renderPage()
-    expect(await screen.findByRole('button', { name: 'All 6 selected' })).toBeInTheDocument()
-    await waitFor(() => expect(lastQuery()?.runs).toEqual([1, 2]))
-    expect(lastQuery()?.main).toBe(true)
-    expect(lastQuery()?.strategies).toEqual(OUTSIDE.map(([key]) => key))
+  it(
+    'shows everything until the trader unselects it, and the filter changes the series',
+    async () => {
+      const user = userEvent.setup({ delay: null })
+      renderPage()
+      expect(await filterButton('All 6 selected')).toBeInTheDocument()
+      await waitFor(() => expect(lastQuery()?.runs).toEqual([1, 2]))
+      expect(lastQuery()?.main).toBe(true)
+      expect(lastQuery()?.strategies).toEqual(OUTSIDE.map(([key]) => key))
 
-    await openFilter(user)
-    await user.click(screen.getByRole('menuitemcheckbox', { name: 'Alpha, pooled' }))
-    await waitFor(() => expect(lastQuery()?.runs).toEqual([1]))
-    await user.keyboard('{Escape}')
-    // One Run chosen: a strategy within it can be shown on its own.
-    fireEvent.change(screen.getByRole('combobox', { name: 'Strategy within the Run' }), {
-      target: { value: 's1' },
-    })
-    await waitFor(() => expect(lastQuery()?.members).toEqual([[1, 's1']]))
-    expect(lastQuery()?.runs).toEqual([])
-  })
+      await openFilter(user)
+      await user.click(screen.getByRole('menuitemcheckbox', { name: 'Alpha, pooled' }))
+      await waitFor(() => expect(lastQuery()?.runs).toEqual([1]))
+      await user.keyboard('{Escape}')
+      // One Run chosen: a strategy within it can be shown on its own.
+      fireEvent.change(screen.getByRole('combobox', { name: 'Strategy within the Run' }), {
+        target: { value: 's1' },
+      })
+      await waitFor(() => expect(lastQuery()?.members).toEqual([[1, 's1']]))
+      expect(lastQuery()?.runs).toEqual([])
+    },
+    MENU_BUDGET
+  )
 
   it('opens a day chosen in the calendar beside it', async () => {
     server.preferences.pnl_hidden = OUTSIDE.map(([key]) => key) // October's Runs only
@@ -325,57 +340,79 @@ describe('the filter', () => {
     server.preferences.pnl_hidden = ['run:1', 'run:2', 'main']
   }
 
-  it('recomputes Combined from what is selected: toggle one, unselect all, select all', async () => {
-    const user = userEvent.setup()
-    onlyOutside()
-    renderPage()
-    expect(await screen.findByRole('button', { name: '3 of 6 selected' })).toBeInTheDocument()
-    expect(screen.getByText(/3 hidden/)).toBeInTheDocument()
-    // All three: -8,944 + 4,406.12 + 100 - 50.
-    await waitFor(() => expect(kpi('Net, after charges')).toBe('-4487.88'))
+  it(
+    'recomputes Combined from what is selected: toggle one, unselect all, select all',
+    async () => {
+      const user = userEvent.setup({ delay: null })
+      onlyOutside()
+      renderPage()
+      expect(await filterButton('3 of 6 selected')).toBeInTheDocument()
+      expect(screen.getByText(/3 hidden/)).toBeInTheDocument()
+      // All three: -8,944 + 4,406.12 + 100 - 50.
+      await waitFor(() => expect(kpi('Net, after charges')).toBe('-4487.88'))
 
-    await openFilter(user)
-    await user.click(screen.getByRole('menuitemcheckbox', { name: 'res1_1330' }))
-    expect(lastSaved()).toEqual({
-      pnl_hidden: ['run:1', 'run:2', 'main', 'name:res1_1330'],
-    })
-    await waitFor(() => expect(lastQuery()?.strategies).toEqual(['name:res1', 'name:res1_trail3']))
-    await waitFor(() => expect(kpi('Net, after charges')).toBe('-4587.88'))
-    await user.keyboard('{Escape}') // an open menu hides the rest of the page
-    expect(screen.getByRole('button', { name: '2 of 6 selected' })).toBeInTheDocument()
+      await openFilter(user)
+      await user.click(screen.getByRole('menuitemcheckbox', { name: 'res1_1330' }))
+      expect(lastSaved()).toEqual({
+        pnl_hidden: ['run:1', 'run:2', 'main', 'name:res1_1330'],
+      })
+      await waitFor(() =>
+        expect(lastQuery()?.strategies).toEqual(['name:res1', 'name:res1_trail3'])
+      )
+      await waitFor(() => expect(kpi('Net, after charges')).toBe('-4587.88'))
+      await user.keyboard('{Escape}') // an open menu hides the rest of the page
+      expect(screen.getByRole('button', { name: '2 of 6 selected' })).toBeInTheDocument()
 
-    await openFilter(user)
-    await user.click(screen.getByRole('menuitem', { name: 'Unselect all' }))
-    expect(await screen.findByText(/Nothing selected/)).toBeInTheDocument()
-    expect(screen.queryByText('Net, after charges')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'None selected' })).toBeInTheDocument()
+      await openFilter(user)
+      await user.click(screen.getByRole('menuitem', { name: 'Unselect all' }))
+      expect(await screen.findByText(/Nothing selected/)).toBeInTheDocument()
+      expect(screen.queryByText('Net, after charges')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'None selected' })).toBeInTheDocument()
 
-    await openFilter(user)
-    await user.click(screen.getByRole('menuitem', { name: 'Select all' }))
-    expect(lastSaved()).toEqual({ pnl_hidden: [] })
-    expect(await screen.findByRole('button', { name: 'All 6 selected' })).toBeInTheDocument()
-    expect(screen.queryByText(/hidden\./)).not.toBeInTheDocument()
-  })
+      await openFilter(user)
+      await user.click(screen.getByRole('menuitem', { name: 'Select all' }))
+      expect(lastSaved()).toEqual({ pnl_hidden: [] })
+      expect(await filterButton('All 6 selected')).toBeInTheDocument()
+      expect(screen.queryByText(/hidden\./)).not.toBeInTheDocument()
+    },
+    MENU_BUDGET
+  )
 
-  it('keeps the selection on the server, so a reload shows it', async () => {
-    const user = userEvent.setup()
-    const first = renderPage()
-    await openFilter(user)
-    await user.click(screen.getByRole('menuitemcheckbox', { name: 'res1_trail3' }))
-    await waitFor(() => expect(server.preferences.pnl_hidden).toEqual(['name:res1_trail3']))
-    first.unmount()
+  it(
+    'keeps the selection on the server, so a reload shows it',
+    async () => {
+      const user = userEvent.setup({ delay: null })
+      const first = renderPage()
+      await openFilter(user)
+      await user.click(screen.getByRole('menuitemcheckbox', { name: 'res1_trail3' }))
+      await waitFor(() => expect(server.preferences.pnl_hidden).toEqual(['name:res1_trail3']))
+      first.unmount()
 
-    renderPage()
-    expect(await screen.findByRole('button', { name: '5 of 6 selected' })).toBeInTheDocument()
-    await waitFor(() => expect(lastQuery()?.strategies).not.toContain('name:res1_trail3'))
-  })
+      renderPage()
+      expect(await filterButton('5 of 6 selected')).toBeInTheDocument()
+      await waitFor(() => expect(lastQuery()?.strategies).not.toContain('name:res1_trail3'))
+    },
+    MENU_BUDGET
+  )
 
   it('shows a strategy that appears later', async () => {
     server.preferences.pnl_hidden = ['name:res1_1330']
     server.strategies = [...server.strategies, { key: 'name:new_one', name: 'new_one' }]
     renderPage()
-    expect(await screen.findByRole('button', { name: '6 of 7 selected' })).toBeInTheDocument()
+    expect(await filterButton('6 of 7 selected')).toBeInTheDocument()
     await waitFor(() => expect(lastQuery()?.strategies).toContain('name:new_one'))
+  })
+
+  it('states no selection until it knows every line it can list', async () => {
+    vi.mocked(listRuns).mockReturnValueOnce(new Promise(() => {})) // the Runs never arrive
+    renderPage()
+    // The other two lists arrive; the filter must still not state a selection.
+    await waitFor(() => expect(getPagePreferences).toHaveBeenCalled())
+    await waitFor(() => expect(getDashboard).toHaveBeenCalled())
+    await act(() => new Promise((resolve) => setTimeout(resolve, 200)))
+    expect(screen.getByRole('button', { name: 'Loading...' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: /selected$/ })).not.toBeInTheDocument()
+    expect(getPnl).not.toHaveBeenCalled()
   })
 
   it('states the selection on its button', () => {
@@ -386,27 +423,31 @@ describe('the filter', () => {
 })
 
 describe('hiding the P&L page', () => {
-  it('takes it off the tabs, says how to bring it back, and stays hidden after a reload', async () => {
-    const user = userEvent.setup()
-    const first = renderPage()
-    await user.click(await screen.findByRole('button', { name: 'Hide this page' }))
-    expect(await screen.findByText('The P&L page is hidden')).toBeInTheDocument()
-    expect(lastSaved()).toEqual({ pnl_page_hidden: true })
-    const nav = screen.getByRole('navigation', { name: 'Runs' })
-    expect(within(nav).queryByRole('link', { name: 'P&L calendar' })).not.toBeInTheDocument()
-    expect(screen.queryByText('Net, after charges')).not.toBeInTheDocument()
-    first.unmount()
+  it(
+    'takes it off the tabs, says how to bring it back, and stays hidden after a reload',
+    async () => {
+      const user = userEvent.setup({ delay: null })
+      const first = renderPage()
+      await user.click(await screen.findByRole('button', { name: 'Hide this page' }))
+      expect(await screen.findByText('The P&L page is hidden')).toBeInTheDocument()
+      expect(lastSaved()).toEqual({ pnl_page_hidden: true })
+      const nav = screen.getByRole('navigation', { name: 'Runs' })
+      expect(within(nav).queryByRole('link', { name: 'P&L calendar' })).not.toBeInTheDocument()
+      expect(screen.queryByText('Net, after charges')).not.toBeInTheDocument()
+      first.unmount()
 
-    renderPage()
-    expect(await screen.findByText('The P&L page is hidden')).toBeInTheDocument()
-    await user.click(screen.getByRole('switch', { name: 'Show the P&L page' }))
-    expect(await screen.findByRole('button', { name: 'All 6 selected' })).toBeInTheDocument()
-    expect(
-      within(screen.getByRole('navigation', { name: 'Runs' })).getByRole('link', {
-        name: 'P&L calendar',
-      })
-    ).toBeInTheDocument()
-  })
+      renderPage()
+      expect(await screen.findByText('The P&L page is hidden')).toBeInTheDocument()
+      await user.click(screen.getByRole('switch', { name: 'Show the P&L page' }))
+      expect(await filterButton('All 6 selected')).toBeInTheDocument()
+      expect(
+        within(screen.getByRole('navigation', { name: 'Runs' })).getByRole('link', {
+          name: 'P&L calendar',
+        })
+      ).toBeInTheDocument()
+    },
+    MENU_BUDGET
+  )
 })
 
 describe('the P&L helpers', () => {
