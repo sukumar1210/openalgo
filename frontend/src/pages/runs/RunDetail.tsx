@@ -46,9 +46,13 @@ import { cn } from '@/lib/utils'
 import { BacktestPanel } from './BacktestPanel'
 import { PnlReport } from './PnlReport'
 import {
+  DIRECT_TEXT,
   describeEvent,
+  didNotStop,
+  Health,
   istTime,
   Kpi,
+  MemberStateBadge,
   RunsNav,
   runToday,
   StatusBadge,
@@ -90,19 +94,22 @@ export default function RunDetail() {
 
 function RunPage({ run }: { run: Run }) {
   const v = run.version
+  const direct = v.execution === 'direct'
   return (
     <div className="container mx-auto space-y-6 px-4 py-6">
       <RunsNav />
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <Link to="/runs/scenarios" className="text-sm hover:underline">
-            Scenarios
+          <Link to="/runs" className="text-sm hover:underline">
+            Runs
           </Link>
           <h1 className="flex flex-wrap items-center gap-3 text-2xl font-bold tracking-tight">
             {run.name} <StatusBadge status={run.status} />
           </h1>
           <p className="text-muted-foreground">
-            {MODE_LABEL[v.mode]} · {POLICY_LABEL[v.policy]} · Limit: {LIMIT_LABEL[v.limit]}
+            {direct
+              ? `Direct · ${MODE_LABEL[v.mode]} · keeps its results`
+              : `${MODE_LABEL[v.mode]} · ${POLICY_LABEL[v.policy]} · Limit: ${LIMIT_LABEL[v.limit]}`}
             {v.loss_limit_pct ? ` · Daily loss limit ${v.loss_limit_pct}%` : ''} · Version{' '}
             {v.number} since {v.effective_from}
           </p>
@@ -123,11 +130,11 @@ function RunPage({ run }: { run: Run }) {
         <TabsList>
           <TabsTrigger value="today">Today</TabsTrigger>
           <TabsTrigger value="days">Days and P&L</TabsTrigger>
-          <TabsTrigger value="backtests">Backtests</TabsTrigger>
+          {!direct && <TabsTrigger value="backtests">Backtests</TabsTrigger>}
           <TabsTrigger value="settings">Settings and history</TabsTrigger>
         </TabsList>
         <TabsContent value="today" className="space-y-6 pt-4">
-          <Today run={run} />
+          {direct ? <DirectToday run={run} /> : <Today run={run} />}
         </TabsContent>
         <TabsContent value="days" className="pt-4">
           {run.days.length ? (
@@ -143,6 +150,7 @@ function RunPage({ run }: { run: Run }) {
           <BacktestPanel run={run} />
         </TabsContent>
         <TabsContent value="settings" className="space-y-6 pt-4">
+          {direct && <DirectSettings run={run} />}
           <Definition title="As it trades now" version={v} />
           {run.upcoming && (
             <Definition title={`From ${run.upcoming.effective_from}`} version={run.upcoming} />
@@ -160,11 +168,17 @@ function Actions({ run }: { run: Run }) {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
+  const direct = run.version.execution === 'direct'
+  const [stillRunning, setStillRunning] = useState<string[]>([])
   const act = async (action: RunAction) => {
     setError(null)
+    setStillRunning([])
     setBusy(true)
     try {
-      await actOnRun(run.id, action)
+      const answer = await actOnRun(run.id, action)
+      if (action !== 'start' && answer.did_not_stop?.length) {
+        setStillRunning(answer.did_not_stop.map((label) => didNotStop(label, action)))
+      }
       await client.invalidateQueries({ queryKey: runKeys.all })
     } catch (e) {
       setError(errorMessage(e, 'The Run could not be changed just now. Try again.'))
@@ -177,7 +191,7 @@ function Actions({ run }: { run: Run }) {
     try {
       await deleteRun(run.id)
       await client.invalidateQueries({ queryKey: runKeys.all })
-      navigate('/runs/scenarios')
+      navigate('/runs')
     } catch (e) {
       setError(errorMessage(e, 'The Run could not be deleted just now. Try again.'))
     }
@@ -197,16 +211,33 @@ function Actions({ run }: { run: Run }) {
             {run.status === 'paused' ? 'Resume' : 'Start'}
           </Button>
         )}
-        {run.status === 'active' && (
+        {run.status === 'active' &&
+          (direct ? (
+            <Confirm
+              label="Pause"
+              title={`Pause ${run.name}?`}
+              text={DIRECT_TEXT.pause}
+              onConfirm={() => act('pause')}
+            />
+          ) : (
+            <Button variant="outline" disabled={busy} onClick={() => act('pause')}>
+              Pause
+            </Button>
+          ))}
+        {direct && run.status === 'paused' && (
           <Button variant="outline" disabled={busy} onClick={() => act('pause')}>
-            Pause
+            Stop its strategies again
           </Button>
         )}
         {live && (
           <Confirm
             label="Stop"
             title={`Stop ${run.name} for good?`}
-            text="It copies nothing more and cannot be started again. Its accounts keep their history; whatever they hold is closed at today's square-off."
+            text={
+              direct
+                ? DIRECT_TEXT.stop
+                : "It copies nothing more and cannot be started again. Its accounts keep their history; whatever they hold is closed at today's square-off."
+            }
             onConfirm={() => act('stop')}
           />
         )}
@@ -215,7 +246,11 @@ function Actions({ run }: { run: Run }) {
             label="Kill switch"
             destructive
             title="Close everything this Run holds, now?"
-            text="It is paused and every position its accounts hold is closed at once, at the market. Start it again to resume copying."
+            text={
+              direct
+                ? DIRECT_TEXT.kill
+                : 'It is paused and every position its accounts hold is closed at once, at the market. Start it again to resume copying.'
+            }
             onConfirm={() => act('kill')}
           />
         )}
@@ -229,6 +264,15 @@ function Actions({ run }: { run: Run }) {
         )}
       </div>
       {error && <p className="text-right text-sm text-destructive">{error}</p>}
+      {stillRunning.length > 0 && (
+        <Alert variant="destructive">
+          <AlertDescription>
+            {stillRunning.map((sentence) => (
+              <p key={sentence}>{sentence}</p>
+            ))}
+          </AlertDescription>
+        </Alert>
+      )}
     </div>
   )
 }
@@ -539,7 +583,7 @@ function Today({ run }: { run: Run }) {
                   <span className="w-28 shrink-0 tabular-nums text-muted-foreground">
                     {istTime(e.at)}
                   </span>
-                  <span>{describeEvent(e)}</span>
+                  <span>{describeEvent(e, run.version.execution === 'direct')}</span>
                 </div>
               ))
             )}
@@ -616,9 +660,144 @@ function History({ run }: { run: Run }) {
             <span className="w-28 shrink-0 tabular-nums text-muted-foreground">
               {istTime(e.at)}
             </span>
-            <span>{describeEvent(e)}</span>
+            <span>{describeEvent(e, run.version.execution === 'direct')}</span>
           </div>
         ))}
+      </CardContent>
+    </Card>
+  )
+}
+
+/** Today on a direct Run: each strategy's state, schedule and Health, and what its accounts hold. */
+function DirectToday({ run }: { run: Run }) {
+  const money = useMoney()
+  const day = runToday(run)
+  const shared = run.version.mode === 'shared'
+  const seatOf = (seat: string) => run.today.seats.find((s) => s.seat === (shared ? 'run' : seat))
+  const stuck = (run.events ?? []).filter(
+    (e) => e.kind === 'member_did_not_stop' && e.at?.slice(0, 10) === run.today.date
+  )
+  return (
+    <>
+      {stuck.length > 0 && (
+        <Alert variant="destructive">
+          <AlertDescription>
+            {[...new Set(stuck.map((e) => String(e.detail.label)))].map((label) => (
+              <p key={label}>{didNotStop(label, run.status === 'stopped' ? 'stop' : 'pause')}</p>
+            ))}
+          </AlertDescription>
+        </Alert>
+      )}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <Kpi label="Capital today" value={money(day.capital)} />
+        <Kpi
+          label="Net today, after charges"
+          value={day.net == null ? '-' : money(day.net)}
+          className={tone(day.net)}
+        />
+        <Kpi label="Charges today" value={day.charges == null ? '-' : money(day.charges)} />
+      </div>
+      <Card>
+        <CardHeader>
+          <CardTitle>Strategies</CardTitle>
+          <CardDescription>
+            {shared
+              ? "Each places its own orders in the Run's one account, under its own name."
+              : 'Each places its own orders in an account of its own in the Run.'}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="overflow-x-auto">
+          <Table aria-label="Strategies">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Strategy</TableHead>
+                <TableHead>Today</TableHead>
+                <TableHead>Schedule</TableHead>
+                <TableHead>Health</TableHead>
+                <TableHead className="text-right">
+                  {shared ? 'Share of the Run' : 'Capital'}
+                </TableHead>
+                <TableHead className="text-right">Net today</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {run.version.members.map((m) => {
+                const seat = seatOf(m.seat)
+                const schedule = m.settings.schedule
+                return (
+                  <TableRow key={m.seat}>
+                    <TableCell className="font-medium">{m.label}</TableCell>
+                    <TableCell className="space-y-1">
+                      {m.state && <MemberStateBadge state={m.state} />}
+                      {m.state_message && (
+                        <p className="text-xs text-muted-foreground">{m.state_message}</p>
+                      )}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap text-xs">
+                      {schedule.start} to {schedule.stop} · {schedule.days.join(', ')}
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      <Health status={m.runtime_status} />
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">{money(m.allocated)}</TableCell>
+                    <TableCell className={cn('text-right tabular-nums', tone(seat?.net))}>
+                      {shared || seat?.net == null ? '-' : money(seat.net)}
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+    </>
+  )
+}
+
+/** A direct Run's settings as it trades: its money, its charges and limits, and each strategy's own. */
+function DirectSettings({ run }: { run: Run }) {
+  const money = useMoney()
+  const v = run.version
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Run settings</CardTitle>
+        <CardDescription>
+          {money(v.capital)} · {DIRECT_TEXT.sizing}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        <p>{DIRECT_TEXT.charges}</p>
+        <p>
+          Daily loss limit:{' '}
+          {v.loss_limit_pct ? `${v.loss_limit_pct}% of each account's capital` : 'none'}.{' '}
+          {DIRECT_TEXT.lossLimit}
+        </p>
+        <Table aria-label="Each strategy's settings">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Strategy</TableHead>
+              <TableHead>Schedule</TableHead>
+              <TableHead>Settings</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {v.members.map((m) => (
+              <TableRow key={m.seat}>
+                <TableCell className="font-medium">{m.label}</TableCell>
+                <TableCell className="whitespace-nowrap text-xs">
+                  {m.settings.schedule.start} to {m.settings.schedule.stop} ·{' '}
+                  {m.settings.schedule.days.join(', ')}
+                </TableCell>
+                <TableCell className="font-mono text-xs">
+                  {Object.entries(m.env ?? m.settings.env ?? {})
+                    .map(([name, value]) => `${name}=${value}`)
+                    .join(' ') || 'As in .env'}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       </CardContent>
     </Card>
   )

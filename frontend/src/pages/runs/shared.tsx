@@ -5,7 +5,15 @@
 import { useQuery } from '@tanstack/react-query'
 import { type ReactNode, useMemo } from 'react'
 import { Link, useLocation } from 'react-router'
-import type { LastSession, Money3, Run, RunEvent, RunStatus } from '@/api/runs'
+import type {
+  LastSession,
+  MemberState,
+  Money3,
+  Run,
+  RunEvent,
+  RunStatus,
+  RuntimeStatus,
+} from '@/api/runs'
 import { getPagePreferences, runKeys, STATUS_LABEL } from '@/api/runs'
 import { Badge } from '@/components/ui/badge'
 import { cn, makeFormatCurrency } from '@/lib/utils'
@@ -102,9 +110,16 @@ export function firstDay(run: Run): string | null {
 }
 
 /** What happened to a Run, in words. */
-export function describeEvent(event: RunEvent): string {
+export function describeEvent(event: RunEvent, direct = false): string {
   const d = event.detail as Record<string, string | number | undefined>
+  if (direct && event.kind === 'paused') return 'Paused: its strategies were stopped'
+  if (direct && event.kind === 'killed')
+    return 'Kill switch: its strategies were stopped, its intraday positions closed and its intraday orders cancelled'
   switch (event.kind) {
+    case 'member_not_let_in':
+      return `${d.label} not let in on ${d.day}: ${d.reason}`
+    case 'member_did_not_stop':
+      return `${d.label} did not stop when asked and is still trading in this Run's account`
     case 'created':
       return 'Defined'
     case 'edited':
@@ -273,4 +288,54 @@ export function MoneyParts({ value, className }: { value: Money3; className?: st
       <span className="text-muted-foreground"> net</span>
     </span>
   )
+}
+
+/** The dialogs and lines a direct Run shows (docs/design/63-runs/README.md, "Direct Runs"). */
+export const DIRECT_TEXT = {
+  pause:
+    'Pause stops every strategy in this Run now. What its accounts hold, and any orders still open, stay until the 15:15 square-off. Press Start to let the strategies trade again.',
+  kill: 'The kill switch pauses this Run, and closes every intraday position and cancels every open intraday order in its accounts, now. Delivery and carry-forward positions are not closed.',
+  stop: 'Stop ends this Run for good. Its strategies are stopped and removed from it. Its accounts keep their history.',
+  charges: 'Charges: every fill is charged; the main Sandbox book is not.',
+  lossLimit:
+    'Counts intraday positions only. Delivery and carry-forward positions are not limited, not squared off at 15:15 and not closed by the kill switch.',
+  sizing: 'Order sizing: decided by the strategy',
+}
+
+/** The sentence a direct Run's page shows for a strategy whose process did not stop. */
+export function didNotStop(label: string, action: 'pause' | 'kill' | 'stop'): string {
+  return `${label} did not stop when asked and is still trading in this Run's account. Press ${
+    action === 'stop' ? 'Stop' : 'Pause'
+  } again; if it is still running, restart OpenAlgo.`
+}
+
+const MEMBER_STATE_LABEL: Record<MemberState, string> = {
+  running: 'Running',
+  not_let_in: 'Not let in today',
+  error: 'Error',
+  stopped: 'Stopped for today',
+  waiting: 'Waiting',
+}
+
+export function MemberStateBadge({ state }: { state: MemberState }) {
+  return (
+    <Badge
+      variant={state === 'error' ? 'destructive' : state === 'running' ? 'default' : 'outline'}
+    >
+      {MEMBER_STATE_LABEL[state]}
+    </Badge>
+  )
+}
+
+const HEALTH_TONE: Record<string, string> = {
+  healthy: 'text-green-600 dark:text-green-500',
+  warning: 'text-amber-600 dark:text-amber-500',
+  fault: 'text-red-600 dark:text-red-500',
+  unknown: 'text-muted-foreground',
+}
+
+/** A launcher's Health as its status file says it; nothing for a plain script. */
+export function Health({ status }: { status: RuntimeStatus | null | undefined }) {
+  if (!status) return <span className="text-muted-foreground">-</span>
+  return <span className={HEALTH_TONE[status.state] ?? ''}>{status.message}</span>
 }

@@ -15,9 +15,11 @@ import {
   editRun,
   errorMessage,
   getAccounts,
+  getFormOptions,
   getRun,
   POLICY_LABEL,
   type RunDefinition,
+  type RunExecution,
   type RunLimit,
   type RunMode,
   type RunPolicy,
@@ -53,9 +55,66 @@ interface MemberRow {
   allocation_kind: AllocationKind
   allocation_value: string
   sizing: Sizing
+  /** A direct member's own schedule and settings. */
+  start: string
+  stop: string
+  days: string[]
+  env: Record<string, string>
+  /** The label it was saved with, to warn when an edit renames it. */
+  saved_label?: string
+}
+
+/** A direct member trades within the session (run_service.MEMBER_START_FLOOR and STOP_CEILING). */
+export const MEMBER_START_FLOOR = '09:15'
+export const MEMBER_STOP_CEILING = '15:30'
+export const WEEKDAYS: [string, string][] = [
+  ['mon', 'Mon'],
+  ['tue', 'Tue'],
+  ['wed', 'Wed'],
+  ['thu', 'Thu'],
+  ['fri', 'Fri'],
+]
+export const LEDGER_SETTING = 'ALGO_PAPER_RUN'
+const LEDGER_HELP =
+  "The ledger name. algo-trading keeps this strategy's Sandbox trades and its Health under this name, so every strategy in your Runs needs its own."
+const SHARED_WARNING =
+  "In a Shared Run every strategy is given the whole Run's value as its capital, and they draw on one margin. Use strategies that place a set quantity with each order. An order the margin cannot cover is refused."
+
+/** A new direct member's schedule: the library entry's, kept inside the session. */
+export function prefillSchedule(s: PythonStrategy | undefined) {
+  const start = s?.schedule_start_time ?? MEMBER_START_FLOOR
+  const stop = s?.schedule_stop_time ?? MEMBER_STOP_CEILING
+  const days = (s?.schedule_days ?? []).map((d) => d.toLowerCase().slice(0, 3))
+  const weekdays = WEEKDAYS.map(([d]) => d).filter((d) => days.includes(d))
+  return {
+    start: start < MEMBER_START_FLOOR ? MEMBER_START_FLOOR : start,
+    stop: stop > MEMBER_STOP_CEILING ? MEMBER_STOP_CEILING : stop,
+    days: weekdays.length ? weekdays : WEEKDAYS.map(([d]) => d),
+  }
+}
+
+/** The refusal the server would give a member's schedule, said before saving; null if none. */
+export function scheduleProblem(label: string, m: Pick<MemberRow, 'start' | 'stop' | 'days'>) {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(m.start))
+    return `Give ${label} a start time as HH:MM, for example 09:15.`
+  if (m.start < MEMBER_START_FLOOR)
+    return `Start ${label} at 09:15 or later. A Run's strategies trade from the session's open at 09:15, after the Run has opened for the day.`
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(m.stop) || m.stop > MEMBER_STOP_CEILING)
+    return `Give ${label} a stop time, 15:30 or earlier.`
+  if (m.stop <= m.start) return `Stop ${label} after its start time.`
+  if (!m.days.length) return `Pick at least one day from Monday to Friday for ${label}.`
+  return null
 }
 
 const CHOICES = {
+  execution: [
+    [
+      'direct',
+      'Direct',
+      "Each strategy places its own orders in the Run's account (Isolated: its own account in the Run).",
+    ],
+    ['copy', 'Copied', 'Each strategy runs once and its trades are copied into the Run, scaled.'],
+  ],
   mode: [
     ['isolated', 'Isolated', 'Each strategy trades an account of its own. Its money is its own.'],
     [
@@ -99,10 +158,11 @@ export function dayTwo(allocations: number[], results: number[]) {
   }
 }
 
-function strategyProblem(s: PythonStrategy): string | null {
+function strategyProblem(s: PythonStrategy, direct: boolean): string | null {
   if (!EXCHANGES.includes((s.exchange || 'NSE').toUpperCase()))
     return `trades ${s.exchange}: Runs take NSE and BSE strategies for now`
-  if (!s.schedule_start_time) return 'give it a schedule on its Schedule tab first'
+  // A direct member's schedule is set on the Run; a copied one runs on its own.
+  if (!direct && !s.schedule_start_time) return 'give it a schedule on its Schedule tab first'
   return null
 }
 
@@ -125,7 +185,9 @@ export default function RunForm() {
     queryFn: () => getRun(editing ?? 0),
     enabled: editing !== null,
   })
+  const options = useQuery({ queryKey: runKeys.formOptions(), queryFn: getFormOptions })
 
+  const [execution, setExecution] = useState<RunExecution>('direct')
   const [name, setName] = useState('')
   const [capital, setCapital] = useState('')
   const [mode, setMode] = useState<RunMode>('isolated')
@@ -147,6 +209,7 @@ export default function RunForm() {
     const run = existing.data
     if (!run) return
     const v = run.upcoming ?? run.version
+    setExecution(v.execution ?? 'copy')
     setName(run.name)
     setCapital(String(v.capital))
     setMode(v.mode)
@@ -161,6 +224,11 @@ export default function RunForm() {
         allocation_kind: m.allocation_kind,
         allocation_value: String(m.allocation_value),
         sizing: m.sizing,
+        start: m.settings.schedule.start,
+        stop: m.settings.schedule.stop ?? '',
+        days: m.settings.schedule.days,
+        env: { ...(m.settings.env ?? {}) },
+        saved_label: m.label,
       }))
     )
     setNextKey(v.members.length + 1)
@@ -184,23 +252,51 @@ export default function RunForm() {
 
   const update = (key: number, patch: Partial<MemberRow>) =>
     setMembers((rows) => rows.map((r) => (r.key === key ? { ...r, ...patch } : r)))
+  const direct = execution === 'direct'
+  const launchers = new Set(options.data?.launchers ?? [])
+  /** What a direct member is prefilled with: the first takes the Run's name, a launcher its ledger name. */
+  const prefill = (scriptId: string, first: boolean) => {
+    const s = byId.get(scriptId)
+    const label = first && name.trim() ? name.trim() : (s?.name ?? '')
+    return {
+      label,
+      ...prefillSchedule(s),
+      env: (launchers.has(scriptId) && label ? { [LEDGER_SETTING]: label } : {}) as Record<
+        string,
+        string
+      >,
+    }
+  }
   const add = () => {
     const usable = (strategies.data ?? []).find(
-      (s) => !strategyProblem(s) && !members.some((m) => m.script_id === s.id)
+      (s) => !strategyProblem(s, direct) && !members.some((m) => m.script_id === s.id)
     )
+    const scriptId = usable?.id ?? ''
     setMembers((rows) => [
       ...rows,
       {
         key: nextKey,
-        script_id: usable?.id ?? '',
+        script_id: scriptId,
         label: '',
         allocation_kind: 'fixed',
         allocation_value: '',
         sizing: 'platform',
+        start: MEMBER_START_FLOOR,
+        stop: MEMBER_STOP_CEILING,
+        days: WEEKDAYS.map(([d]) => d),
+        env: {},
+        ...(direct && scriptId ? prefill(scriptId, rows.length === 0) : {}),
       },
     ])
     setNextKey((k) => k + 1)
   }
+  const choose = (m: MemberRow, scriptId: string) =>
+    update(
+      m.key,
+      direct && scriptId
+        ? { script_id: scriptId, ...prefill(scriptId, members[0]?.key === m.key) }
+        : { script_id: scriptId }
+    )
 
   const definition = (): RunDefinition => ({
     name: name.trim(),
@@ -209,17 +305,32 @@ export default function RunForm() {
     policy,
     limit,
     loss_limit_pct: lossLimit === '' ? null : Number(lossLimit),
+    execution,
     members: members.map((m) => ({
       script_id: m.script_id,
       label: m.label.trim() || undefined,
       allocation_kind: m.allocation_kind,
       allocation_value: Number(m.allocation_value) || 0,
-      sizing: m.sizing,
+      ...(direct
+        ? {
+            schedule: { start: m.start, stop: m.stop, days: m.days },
+            env: Object.fromEntries(Object.entries(m.env).filter(([, v]) => v.trim() !== '')),
+          }
+        : { sizing: m.sizing }),
     })),
   })
 
   const save = async (start: boolean) => {
     setError(null)
+    if (direct) {
+      const refused = members
+        .map((m) => scheduleProblem(memberName(m, byId), m))
+        .find((problem) => problem !== null)
+      if (refused) {
+        setError(refused)
+        return
+      }
+    }
     setSaving(true)
     try {
       const run = editing ? await editRun(editing, definition()) : await createRun(definition())
@@ -238,17 +349,14 @@ export default function RunForm() {
     <div className="container mx-auto max-w-5xl space-y-6 px-4 py-6">
       <RunsNav />
       <div>
-        <Link
-          to={editing ? `/runs/${editing}` : '/runs/scenarios'}
-          className="text-sm hover:underline"
-        >
+        <Link to={editing ? `/runs/${editing}` : '/runs'} className="text-sm hover:underline">
           {editing ? (existing.data?.name ?? 'Run') : 'Runs'}
         </Link>
         <h1 className="text-2xl font-bold tracking-tight">{editing ? 'Edit Run' : 'New Run'}</h1>
         <p className="text-muted-foreground">
           {trading
             ? 'An edit applies from the next trading day. Today finishes on what it started with.'
-            : "A scenario to trade in the Sandbox: which strategies, how much money, and what happens to each day's result."}
+            : 'A Run trades in the Sandbox with accounts and money of its own: which strategies, how much money, and how they trade.'}
         </p>
       </div>
 
@@ -305,6 +413,18 @@ export default function RunForm() {
         </CardHeader>
         <CardContent className="space-y-5">
           <ChoiceGroup
+            legend="How its strategies trade"
+            options={CHOICES.execution}
+            value={execution}
+            disabled={(v) => editing !== null && v !== execution}
+            onChange={(v) => setExecution(v as RunExecution)}
+            note={
+              editing !== null
+                ? 'A Run keeps how its strategies trade for its whole life.'
+                : undefined
+            }
+          />
+          <ChoiceGroup
             legend="Mode"
             options={CHOICES.mode}
             value={mode}
@@ -315,19 +435,40 @@ export default function RunForm() {
             }}
             note={editing !== null ? 'A Run keeps its mode for its whole life.' : undefined}
           />
-          <ChoiceGroup
-            legend="Each day's profit and loss"
-            options={CHOICES.policy}
-            value={policy}
-            disabled={(v) => v === 'own' && mode === 'shared'}
-            onChange={(v) => setPolicy(v as RunPolicy)}
-          />
-          <ChoiceGroup
-            legend="Most a strategy may hold, across every symbol"
-            options={CHOICES.limit}
-            value={limit}
-            onChange={(v) => setLimit(v as RunLimit)}
-          />
+          {direct ? (
+            <p className="text-sm text-muted-foreground">
+              A direct Run keeps its results: each account compounds on its own trades, and no money
+              moves at the open. Order sizing is decided by the strategy.
+            </p>
+          ) : (
+            <>
+              <ChoiceGroup
+                legend="Each day's profit and loss"
+                options={CHOICES.policy}
+                value={policy}
+                disabled={(v) => v === 'own' && mode === 'shared'}
+                onChange={(v) => setPolicy(v as RunPolicy)}
+              />
+              <ChoiceGroup
+                legend="Most a strategy may hold, across every symbol"
+                options={CHOICES.limit}
+                value={limit}
+                onChange={(v) => setLimit(v as RunLimit)}
+              />
+            </>
+          )}
+          {direct && mode === 'shared' && (
+            <Alert>
+              <AlertDescription>{SHARED_WARNING}</AlertDescription>
+            </Alert>
+          )}
+          {direct && trading && (
+            <p className="text-sm text-muted-foreground">
+              {mode === 'isolated'
+                ? 'A change to capital applies only to accounts opened from now on.'
+                : "This Run's account is already open, so a change to capital does not change it."}
+            </p>
+          )}
         </CardContent>
       </Card>
 
@@ -344,8 +485,15 @@ export default function RunForm() {
               <TableRow>
                 <TableHead>Strategy</TableHead>
                 <TableHead>Label</TableHead>
-                <TableHead>Allocation</TableHead>
-                <TableHead>Sized by</TableHead>
+                {!(direct && mode === 'shared') && <TableHead>Allocation</TableHead>}
+                {direct ? (
+                  <>
+                    <TableHead>Schedule</TableHead>
+                    <TableHead>Settings</TableHead>
+                  </>
+                ) : (
+                  <TableHead>Sized by</TableHead>
+                )}
                 <TableHead>
                   <span className="sr-only">Remove</span>
                 </TableHead>
@@ -360,12 +508,12 @@ export default function RunForm() {
                       <select
                         aria-label={`Strategy ${i + 1}`}
                         value={m.script_id}
-                        onChange={(e) => update(m.key, { script_id: e.target.value })}
+                        onChange={(e) => choose(m, e.target.value)}
                         className="w-full rounded-md border border-input bg-background px-2 py-1.5 text-sm"
                       >
                         <option value="">Choose a strategy</option>
                         {(strategies.data ?? []).map((option) => {
-                          const problem = strategyProblem(option)
+                          const problem = strategyProblem(option, direct)
                           return (
                             <option key={option.id} value={option.id} disabled={problem !== null}>
                               {option.name}
@@ -374,7 +522,7 @@ export default function RunForm() {
                           )
                         })}
                       </select>
-                      {s && (
+                      {s && !direct && (
                         <p className="mt-1 text-xs text-muted-foreground">
                           {(s.exchange || 'NSE').toUpperCase()} · {s.schedule_start_time} to{' '}
                           {s.schedule_stop_time ?? 'the close'}
@@ -390,40 +538,69 @@ export default function RunForm() {
                         maxLength={60}
                         onChange={(e) => update(m.key, { label: e.target.value })}
                       />
+                      {direct && m.saved_label && m.label.trim() !== m.saved_label && (
+                        <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+                          {mode === 'isolated'
+                            ? 'Renaming a strategy gives it a new account with new money, and it starts afresh, without what it saved under its old name.'
+                            : 'Renaming a strategy makes it start afresh, without what it saved under its old name.'}
+                        </p>
+                      )}
                     </TableCell>
-                    <TableCell className="min-w-56">
-                      <div className="flex gap-2">
+                    {!(direct && mode === 'shared') && (
+                      <TableCell className="min-w-56">
+                        <div className="flex gap-2">
+                          <select
+                            aria-label={`Allocation kind ${i + 1}`}
+                            value={m.allocation_kind}
+                            onChange={(e) =>
+                              update(m.key, { allocation_kind: e.target.value as AllocationKind })
+                            }
+                            className="rounded-md border border-input bg-background px-2 py-1.5 text-sm"
+                          >
+                            <option value="fixed">Rupees</option>
+                            <option value="percent">Share of the Run, %</option>
+                          </select>
+                          <Input
+                            aria-label={`Allocation ${i + 1}`}
+                            type="number"
+                            min={0}
+                            value={m.allocation_value}
+                            onChange={(e) => update(m.key, { allocation_value: e.target.value })}
+                          />
+                        </div>
+                      </TableCell>
+                    )}
+                    {direct ? (
+                      <>
+                        <TableCell className="min-w-64">
+                          <MemberSchedule
+                            index={i}
+                            member={m}
+                            onChange={(patch) => update(m.key, patch)}
+                          />
+                        </TableCell>
+                        <TableCell className="min-w-56">
+                          <MemberSettings
+                            index={i}
+                            names={options.data?.setting_names ?? []}
+                            env={m.env}
+                            onChange={(env) => update(m.key, { env })}
+                          />
+                        </TableCell>
+                      </>
+                    ) : (
+                      <TableCell>
                         <select
-                          aria-label={`Allocation kind ${i + 1}`}
-                          value={m.allocation_kind}
-                          onChange={(e) =>
-                            update(m.key, { allocation_kind: e.target.value as AllocationKind })
-                          }
+                          aria-label={`Sized by ${i + 1}`}
+                          value={m.sizing}
+                          onChange={(e) => update(m.key, { sizing: e.target.value as Sizing })}
                           className="rounded-md border border-input bg-background px-2 py-1.5 text-sm"
                         >
-                          <option value="fixed">Rupees</option>
-                          <option value="percent">Share of the Run, %</option>
+                          <option value="platform">Its capital</option>
+                          <option value="self">Its own quantity</option>
                         </select>
-                        <Input
-                          aria-label={`Allocation ${i + 1}`}
-                          type="number"
-                          min={0}
-                          value={m.allocation_value}
-                          onChange={(e) => update(m.key, { allocation_value: e.target.value })}
-                        />
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <select
-                        aria-label={`Sized by ${i + 1}`}
-                        value={m.sizing}
-                        onChange={(e) => update(m.key, { sizing: e.target.value as Sizing })}
-                        className="rounded-md border border-input bg-background px-2 py-1.5 text-sm"
-                      >
-                        <option value="platform">Its capital</option>
-                        <option value="self">Its own quantity</option>
-                      </select>
-                    </TableCell>
+                      </TableCell>
+                    )}
                     <TableCell>
                       <Button
                         variant="outline"
@@ -441,7 +618,7 @@ export default function RunForm() {
           <Button variant="outline" onClick={add}>
             Add a strategy
           </Button>
-          {members.length > 0 && (
+          {members.length > 0 && !(direct && mode === 'shared') && (
             <div className="space-y-1.5">
               <div className="flex justify-between text-sm">
                 <span>Allocated</span>
@@ -462,7 +639,7 @@ export default function RunForm() {
         </CardContent>
       </Card>
 
-      {members.length > 0 && (
+      {members.length > 0 && !direct && (
         <div className="grid gap-4 lg:grid-cols-2">
           <Card>
             <CardHeader>
@@ -572,7 +749,7 @@ export default function RunForm() {
       )}
       <div className="flex flex-wrap justify-end gap-2">
         <Button variant="outline" asChild>
-          <Link to={editing ? `/runs/${editing}` : '/runs/scenarios'}>Cancel</Link>
+          <Link to={editing ? `/runs/${editing}` : '/runs'}>Cancel</Link>
         </Button>
         {editing ? (
           <Button disabled={saving} onClick={() => save(false)}>
@@ -590,6 +767,98 @@ export default function RunForm() {
         )}
       </div>
     </div>
+  )
+}
+
+function MemberSchedule({
+  index,
+  member,
+  onChange,
+}: {
+  index: number
+  member: MemberRow
+  onChange: (patch: Partial<MemberRow>) => void
+}) {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center gap-1.5">
+        <Input
+          aria-label={`Start ${index + 1}`}
+          type="time"
+          min={MEMBER_START_FLOOR}
+          max={MEMBER_STOP_CEILING}
+          value={member.start}
+          onChange={(e) => onChange({ start: e.target.value })}
+        />
+        <span className="text-xs text-muted-foreground">to</span>
+        <Input
+          aria-label={`Stop ${index + 1}`}
+          type="time"
+          max={MEMBER_STOP_CEILING}
+          value={member.stop}
+          onChange={(e) => onChange({ stop: e.target.value })}
+        />
+      </div>
+      <fieldset className="flex flex-wrap gap-2" aria-label={`Days ${index + 1}`}>
+        {WEEKDAYS.map(([day, label]) => (
+          <label key={day} className="flex items-center gap-1 text-xs">
+            <input
+              type="checkbox"
+              checked={member.days.includes(day)}
+              onChange={(e) =>
+                onChange({
+                  days: e.target.checked
+                    ? WEEKDAYS.map(([d]) => d).filter((d) => d === day || member.days.includes(d))
+                    : member.days.filter((d) => d !== day),
+                })
+              }
+            />
+            {label}
+          </label>
+        ))}
+      </fieldset>
+      <p className="text-xs text-muted-foreground">
+        The session opens at 09:15. Start at 09:15 or later.
+      </p>
+    </div>
+  )
+}
+
+function MemberSettings({
+  index,
+  names,
+  env,
+  onChange,
+}: {
+  index: number
+  names: string[]
+  env: Record<string, string>
+  onChange: (env: Record<string, string>) => void
+}) {
+  return (
+    <details className="text-sm">
+      <summary className="cursor-pointer">
+        Settings ({Object.values(env).filter((v) => v.trim() !== '').length})
+      </summary>
+      <div className="mt-2 space-y-2">
+        {names.map((setting) => (
+          <div key={setting} className="space-y-1">
+            <Label htmlFor={`env-${index}-${setting}`} className="font-mono text-xs">
+              {setting}
+            </Label>
+            <Input
+              id={`env-${index}-${setting}`}
+              value={env[setting] ?? ''}
+              placeholder="As in .env"
+              onChange={(e) => onChange({ ...env, [setting]: e.target.value })}
+            />
+            {setting === LEDGER_SETTING && (
+              <p className="text-xs text-muted-foreground">{LEDGER_HELP}</p>
+            )}
+          </div>
+        ))}
+      </div>
+    </details>
   )
 }
 

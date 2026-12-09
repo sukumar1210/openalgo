@@ -12,6 +12,18 @@ export type RunPolicy = 'reset' | 'own' | 'pooled'
 export type RunLimit = 'capital' | 'fixed'
 export type AllocationKind = 'fixed' | 'percent'
 export type Sizing = 'platform' | 'self'
+/** copy: each strategy runs once and its trades are copied in, scaled. direct: each places its own orders in the Run's account. */
+export type RunExecution = 'copy' | 'direct'
+/** A direct Run's member, as its Run page shows it (services/run_service._member_states). */
+export type MemberState = 'running' | 'not_let_in' | 'error' | 'stopped' | 'waiting'
+
+/** What a runtime last reported about its own health (services/run_status.read). */
+export interface RuntimeStatus {
+  state: 'healthy' | 'warning' | 'fault' | 'unknown'
+  reason: string
+  message: string
+  as_of: string | null
+}
 
 export interface RunMember {
   id: number
@@ -31,9 +43,19 @@ export interface RunMember {
     script_name: string
     file_name: string
     code_hash: string
+    /** A direct member's own settings (ALGO_*). */
+    env?: Record<string, string>
+    /** A direct member pinned to a launcher, which writes a ledger and reports Health. */
+    launcher?: boolean
   }
   fingerprint: string
   order_name: string
+  /** A direct member on the version in force: how it is doing today. */
+  state?: MemberState
+  state_message?: string
+  launcher?: boolean
+  env?: Record<string, string>
+  runtime_status?: RuntimeStatus | null
 }
 
 export interface RunVersion {
@@ -44,6 +66,7 @@ export interface RunVersion {
   policy: RunPolicy
   limit: RunLimit
   loss_limit_pct: number | null
+  execution: RunExecution
   members: RunMember[]
 }
 
@@ -135,6 +158,8 @@ export interface Run {
   copies?: CopyRow[]
   sources?: RunSource[]
   events?: RunEvent[]
+  /** After Pause, Kill switch or Stop on a direct Run: the strategies whose process did not stop. */
+  did_not_stop?: string[]
 }
 
 export interface MemberInput {
@@ -142,8 +167,12 @@ export interface MemberInput {
   label?: string
   allocation_kind: AllocationKind
   allocation_value: number
-  sizing: Sizing
+  sizing?: Sizing
   capital_dependent?: boolean
+  /** A direct member's own schedule. */
+  schedule?: { start: string; stop: string; days: string[] }
+  /** A direct member's own settings (ALGO_*). */
+  env?: Record<string, string>
 }
 
 export interface RunDefinition {
@@ -154,6 +183,18 @@ export interface RunDefinition {
   limit: RunLimit
   loss_limit_pct: number | null
   members: MemberInput[]
+  execution?: RunExecution
+}
+
+/** What the Run form offers a direct member: the setting names, and which strategies are launchers. */
+export interface FormOptions {
+  setting_names: string[]
+  launchers: string[]
+}
+
+export async function getFormOptions() {
+  const response = await webClient.get<{ data: FormOptions }>(`${base}/form-options`)
+  return response.data.data
 }
 
 /** One day of a P&L series: every figure after charges except ``pnl``. */
@@ -268,6 +309,7 @@ export const runKeys = {
   backtest: (id: number, backtestId: number) => ['runs', 'backtest', id, backtestId] as const,
   accounts: () => ['runs', 'accounts'] as const,
   accountEvents: (token: string) => ['runs', 'account-events', token] as const,
+  formOptions: () => ['runs', 'form-options'] as const,
   overview: () => ['runs', 'overview'] as const,
   strategy: (id: string) => ['runs', 'strategy', id] as const,
   strategyTrades: (id: string, page: number) => ['runs', 'strategy', id, 'trades', page] as const,

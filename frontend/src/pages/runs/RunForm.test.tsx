@@ -32,6 +32,15 @@ vi.mock('@/api/python-strategy', () => ({
         schedule_stop_time: null,
         symbol_list: null,
       },
+      {
+        id: 'early',
+        name: 'Early bird',
+        exchange: 'NSE',
+        schedule_start_time: '09:00',
+        schedule_stop_time: '16:00',
+        schedule_days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat'],
+        symbol_list: null,
+      },
     ]),
   },
 }))
@@ -44,6 +53,10 @@ vi.mock('@/api/runs', async (original) => ({
   })),
   createRun: vi.fn(async () => ({ id: 7 })),
   actOnRun: vi.fn(async () => ({ id: 7 })),
+  getFormOptions: vi.fn(async () => ({
+    setting_names: ['ALGO_PAPER_RUN', 'ALGO_SHADOW'],
+    launchers: ['res'],
+  })),
 }))
 
 function renderForm() {
@@ -59,9 +72,11 @@ function renderForm() {
   )
 }
 
+/** Two copied members: the Run as it traded before direct Runs. */
 async function twoMembers() {
   renderForm()
   await waitFor(() => expect(screen.getByLabelText('Capital')).toHaveValue(500000))
+  fireEvent.click(screen.getByRole('radio', { name: /^Copied/ }))
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Trial' } })
   fireEvent.click(screen.getByRole('button', { name: 'Add a strategy' }))
   fireEvent.click(screen.getByRole('button', { name: 'Add a strategy' }))
@@ -106,6 +121,7 @@ describe('RunForm', { timeout: 15_000 }, () => {
 
   it('a shared Run cannot keep each strategy its own result', async () => {
     renderForm()
+    fireEvent.click(await screen.findByRole('radio', { name: /^Copied/ }))
     fireEvent.click(await screen.findByRole('radio', { name: /^Shared/ }))
     expect(screen.getByRole('radio', { name: /^Own result/ })).toBeDisabled()
     expect(screen.getByRole('radio', { name: /^Pooled/ })).toBeChecked()
@@ -122,6 +138,7 @@ describe('RunForm', { timeout: 15_000 }, () => {
       policy: 'own',
       limit: 'capital',
       loss_limit_pct: null,
+      execution: 'copy',
       members: [
         {
           script_id: 'alpha',
@@ -140,6 +157,109 @@ describe('RunForm', { timeout: 15_000 }, () => {
       ],
     })
     expect(actOnRun).toHaveBeenCalledWith(7, 'start')
+  })
+})
+
+describe('RunForm, direct', { timeout: 15_000 }, () => {
+  async function direct(name = 'res1') {
+    renderForm()
+    await waitFor(() => expect(screen.getByLabelText('Capital')).toHaveValue(500000))
+    await waitFor(() => expect(screen.getByRole('radio', { name: /^Direct/ })).toBeChecked())
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: name } })
+  }
+  const addStrategy = () => fireEvent.click(screen.getByRole('button', { name: 'Add a strategy' }))
+
+  it('is the default, and hides what a direct Run does not use', async () => {
+    await direct()
+    addStrategy()
+    expect(screen.queryByRole('radio', { name: /^Own result/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('radio', { name: /^A fixed amount/ })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Sized by 1')).not.toBeInTheDocument()
+    expect(screen.queryByText('Day one')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Start 1')).toBeInTheDocument()
+    expect(screen.getByLabelText('Allocation 1')).toBeInTheDocument()
+  })
+
+  it('a Shared direct Run hides allocation and warns of the one margin', async () => {
+    await direct()
+    fireEvent.click(screen.getByRole('radio', { name: /^Shared/ }))
+    addStrategy()
+    expect(screen.queryByLabelText('Allocation 1')).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/every strategy is given the whole Run's value as its capital/)
+    ).toBeInTheDocument()
+  })
+
+  it('prefills each member: the Run name first, a launcher its ledger, the session kept', async () => {
+    await direct('res1')
+    addStrategy() // Alpha A, the first usable: 09:16 to 15:10
+    fireEvent.change(screen.getByLabelText('Strategy 1'), { target: { value: 'res' } })
+    addStrategy()
+    fireEvent.change(screen.getByLabelText('Strategy 2'), { target: { value: 'early' } })
+
+    expect(screen.getByLabelText('Label 1')).toHaveValue('res1')
+    expect(screen.getByLabelText('Label 2')).toHaveValue('Early bird')
+    expect(screen.getByLabelText('Start 2')).toHaveValue('09:15') // 09:00, inside the session
+    expect(screen.getByLabelText('Stop 2')).toHaveValue('15:30') // 16:00, inside the session
+    const days = within(screen.getByRole('group', { name: 'Days 2' }))
+    expect(days.getAllByRole('checkbox')).toHaveLength(5) // Monday to Friday only
+    expect(days.getAllByRole('checkbox').every((box) => (box as HTMLInputElement).checked)).toBe(
+      true
+    )
+    expect(
+      screen.getByLabelText('ALGO_PAPER_RUN', { selector: '#env-0-ALGO_PAPER_RUN' })
+    ).toHaveValue('res1') // RES-1 is a launcher
+    expect(
+      screen.getByLabelText('ALGO_PAPER_RUN', { selector: '#env-1-ALGO_PAPER_RUN' })
+    ).toHaveValue('') // a plain script has no ledger
+  })
+
+  it("refuses a start before 09:15 itself, with the server's sentence", async () => {
+    await direct()
+    addStrategy()
+    fireEvent.change(screen.getByLabelText('Start 1'), { target: { value: '09:10' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+    expect(
+      await screen.findByText(
+        "Start res1 at 09:15 or later. A Run's strategies trade from the session's open at 09:15, after the Run has opened for the day."
+      )
+    ).toBeInTheDocument()
+    expect(createRun).not.toHaveBeenCalled()
+  })
+
+  it('shows a refusal from the server in its error line', async () => {
+    vi.mocked(createRun).mockRejectedValueOnce({
+      response: {
+        data: { message: 'Two strategies in this Run are named A. Give each its own name.' },
+      },
+    })
+    await direct()
+    addStrategy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+    expect(
+      await screen.findByText('Two strategies in this Run are named A. Give each its own name.')
+    ).toBeInTheDocument()
+  })
+
+  it('saves its schedule and settings, and no sizing', async () => {
+    await direct('res1')
+    addStrategy()
+    fireEvent.change(screen.getByLabelText('Strategy 1'), { target: { value: 'res' } })
+    fireEvent.change(screen.getByLabelText('Allocation 1'), { target: { value: '500000' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }))
+    expect(await screen.findByText("The Run's page")).toBeInTheDocument()
+    const sent = vi.mocked(createRun).mock.calls[0][0]
+    expect(sent.execution).toBe('direct')
+    expect(sent.members).toEqual([
+      {
+        script_id: 'res',
+        label: 'res1',
+        allocation_kind: 'fixed',
+        allocation_value: 500000,
+        schedule: { start: '09:20', stop: '15:30', days: ['mon', 'tue', 'wed', 'thu', 'fri'] },
+        env: { ALGO_PAPER_RUN: 'res1' },
+      },
+    ])
   })
 })
 
