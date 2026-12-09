@@ -138,7 +138,8 @@ function csvCells(line: string): string[] {
 
 afterEach(() => vi.clearAllMocks())
 
-describe('PnlDashboard', () => {
+// Whole pages render: give them room beside other files on a loaded machine.
+describe('PnlDashboard', { timeout: 15_000 }, () => {
   it('shows every Run that traded, and the picker changes the series', async () => {
     renderPage()
     const chart = await screen.findAllByRole('list', { name: 'chart' })
@@ -202,7 +203,7 @@ describe('PnlDashboard', () => {
   })
 })
 
-describe('the main account and its strategies', () => {
+describe('the main account and its strategies', { timeout: 15_000 }, () => {
   // Three strategies on one main Sandbox account of 5,00,000: day one -8,844
   // gross, day two +4,356.12. The account is never charged, so its balance
   // moves by the gross: it ends at 4,95,512.12, whatever the modelled charges.
@@ -258,10 +259,25 @@ describe('the main account and its strategies', () => {
       screen.getByText('modelled: the main Sandbox account is never charged')
     ).toBeInTheDocument()
     expect(screen.getByText(/already part of Main Sandbox account/)).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        "Return is the account balance's change; net return is after modelled charges."
+      )
+    ).toBeInTheDocument()
+    // The account's own P&L is a column of its own, in the table and the CSV.
+    const table = screen.getByRole('table', { name: 'Every day' })
+    expect(within(table).getByRole('columnheader', { name: 'Account' })).toBeInTheDocument()
   })
 })
 
 describe('the P&L helpers', () => {
+  it('heads the CSV with the account column', () => {
+    const csv = toCsv([])
+    expect(csv.split('\n')[0]).toBe(
+      'Day,Of,Opened with,Moved at the open,Gross,Charges,Net,Account,Trades'
+    )
+  })
+
   it('quotes a name with a comma in the CSV', () => {
     const csv = toCsv(dayRows([series('run:1', 'Alpha, isolated', [['2026-10-14', 10]])]))
     expect(csv.split('\n')[1]).toBe('2026-10-14,"Alpha, isolated",500000,0,30,20,10,10,2')

@@ -276,6 +276,11 @@ export function PnlReport({
           hint={`recomputed from trades, after ${last.date}`}
         />
       </div>
+      {charged !== true && (
+        <p className="text-sm text-muted-foreground">
+          Return is the account balance's change; net return is after modelled charges.
+        </p>
+      )}
       {note && <p className="text-sm text-muted-foreground">{note}</p>}
 
       <div className="grid gap-4 lg:grid-cols-3">

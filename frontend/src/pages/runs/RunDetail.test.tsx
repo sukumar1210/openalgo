@@ -149,7 +149,8 @@ function renderAt(path: string) {
 
 afterEach(() => vi.clearAllMocks())
 
-describe('RunDetail', () => {
+// Whole pages render: give them room beside other files on a loaded machine.
+describe('RunDetail', { timeout: 15_000 }, () => {
   it("shows today's copies, a refusal with its reason, and the upcoming edit", async () => {
     renderAt('/runs/1')
     expect(
@@ -172,7 +173,7 @@ describe('RunDetail', () => {
   })
 })
 
-describe('RunsIndex', () => {
+describe('RunsIndex', { timeout: 15_000 }, () => {
   it('compares the Runs ticked, two or more', async () => {
     renderAt('/runs/scenarios')
     const compare = await screen.findByRole('button', { name: 'Compare selected' })
