@@ -41,7 +41,9 @@ def host(monkeypatch, tmp_path):
     monkeypatch.setattr(host, "is_within_schedule_time", lambda sid: calls.within)
     monkeypatch.setattr(host, "scheduled_start_strategy", lambda sid: calls.started.append(sid))
     monkeypatch.setattr(
-        host, "stop_strategy_process", lambda sid, keep_record=False: calls.stopped.append(sid)
+        host,
+        "stop_strategy_process",
+        lambda sid, keep_record=False: calls.stopped.append(sid) or (True, "Strategy stopped"),
     )
     monkeypatch.setattr(host, "unschedule_strategy", lambda sid: calls.unscheduled.append(sid))
     monkeypatch.setattr("database.auth_db.get_api_key_for_tradingview", lambda user: REAL_KEY)
@@ -257,3 +259,27 @@ def test_letting_a_member_in_again_clears_a_refused_starts_error(member_host):
     config.update(is_error=True, error_message="refused", error_time="09:20", manually_stopped=True)
     again = _member(member_host)
     assert not {"is_error", "error_message", "error_time", "manually_stopped"} & set(again)
+
+
+def test_an_entry_whose_process_will_not_stop_is_kept_not_forgotten(member_host, monkeypatch):
+    module = member_host.module
+    _member(member_host)
+    monkeypatch.setattr(
+        module, "stop_strategy_process", lambda sid, keep_record=False: (False, "did not exit")
+    )
+    monkeypatch.setattr(module, "_strategy_may_still_be_running", lambda sid: True)
+    assert module.remove_source(MEMBER) is False
+    assert module.STRATEGY_CONFIGS[MEMBER]["run_day"] is None  # kept, and never let in again
+    assert member_host.calls.unscheduled == [MEMBER]
+    assert (module.STRATEGIES_DIR / f"{MEMBER}.py").exists()
+
+
+def test_an_entry_that_was_not_running_is_removed(member_host, monkeypatch):
+    module = member_host.module
+    _member(member_host)
+    monkeypatch.setattr(
+        module, "stop_strategy_process", lambda sid, keep_record=False: (False, "not running")
+    )
+    monkeypatch.setattr(module, "_strategy_may_still_be_running", lambda sid: False)
+    assert module.remove_source(MEMBER) is True
+    assert MEMBER not in module.STRATEGY_CONFIGS

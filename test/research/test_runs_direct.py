@@ -681,3 +681,83 @@ def test_the_form_is_offered_the_setting_names_and_the_launchers(world):
     world.configs["beta"]["file_path"] = str(world.scripts / "beta.py")
     options = run_service.form_options(world.owner)
     assert options == {"setting_names": sorted(STRATEGY_SETTING_NAMES), "launchers": ["alpha"]}
+
+
+# --------------------------------------------------------------------------- #
+# Actions that land while the open is letting members in
+# --------------------------------------------------------------------------- #
+
+
+def _act_during_the_first_add(world, monkeypatch, action):
+    """Run ``action(run_id)`` from inside the first member's add_source, as a request landing then."""
+    import blueprints.python_strategy as host_module
+
+    real = world.host.add_source
+    fired = []
+
+    def add(host_id, **kw):
+        if not fired:
+            fired.append(host_id)
+            action(kw["run_id"])
+        real(host_id, **kw)
+
+    monkeypatch.setattr(host_module, "add_source", add)
+    return fired
+
+
+@pytest.mark.parametrize("action", ["pause", "kill", "stop"])
+def test_an_action_during_the_open_leaves_no_member_let_in(world, monkeypatch, action):
+    from sandbox.squareoff_manager import SquareOffManager
+    from services import run_service
+
+    monkeypatch.setattr(SquareOffManager, "_flatten_mis", lambda self, p: None)
+    run = _create(world)
+    fired = _act_during_the_first_add(
+        world, monkeypatch, lambda run_id: getattr(run_service, action)(run_id, world.owner)
+    )
+    answer = _start(world, run, monkeypatch)
+
+    assert fired, "the action did land during the open"
+    assert answer["status"] == ("stopped" if action == "stop" else "paused")
+    assert [kw["name"] for _sid, kw in world.host.add] == ["Alpha"]  # Beta was never let in
+    assert all(e["run_day"] is None for e in world.host.entries.values())
+
+
+def test_an_edit_during_the_open_does_not_change_todays_members(world, monkeypatch):
+    from services import run_service
+
+    run = _create(world)
+    _act_during_the_first_add(
+        world,
+        monkeypatch,
+        lambda run_id: run_service.edit(
+            run_id, world.owner, capital=500000, mode="isolated", policy="own",
+            limit="capital", members=[_member("alpha", "Alpha")],
+        ),
+    )  # fmt: skip
+    _start(world, run, monkeypatch)
+    assert sorted(kw["name"] for _sid, kw in world.host.add) == ["Alpha", "Beta"]
+    assert {e["run_day"] for e in world.host.entries.values()} == {"2026-10-15"}
+
+
+def test_a_dropped_member_that_will_not_stop_is_kept_named_and_tried_again(world, monkeypatch):
+    from services import run_service
+
+    run = _start(world, _create(world), monkeypatch)
+    beta_id = next(sid for sid, e in world.host.entries.items() if e["name"] == "Beta")
+    run_service.edit(
+        run["id"], world.owner, capital=500000, mode="isolated", policy="own",
+        limit="capital", members=[_member("alpha", "Alpha")],
+    )  # fmt: skip
+    run_service.close_day(run["id"], DAY1)
+    world.host.stop_result = (False, "Strategy did not exit")
+    world.host.alive = {beta_id}
+    _clock(monkeypatch, DAY2, 9, 5)
+    run_service.open_day(run["id"], DAY2)
+
+    assert beta_id in world.host.entries  # not forgotten while it still runs
+    assert world.host.entries[beta_id]["run_day"] is None
+    (event,) = _events(run["id"], "member_did_not_stop")
+    assert (event["label"], event["action"]) == ("Beta", "edit")
+    # A Pause holds it with the rest, and names it while it still runs.
+    assert run_service.pause(run["id"], world.owner)["did_not_stop"] == ["Beta"]

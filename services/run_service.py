@@ -45,6 +45,7 @@ import pytz
 
 from database import research_db as rdb
 from portfolio import run_capital as rc
+from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -98,6 +99,12 @@ LEDGER_SETTING = "ALGO_PAPER_RUN"
 #: The ledger names the status reader accepts (services/run_status.NAME).
 LEDGER_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MEMBER_ID_PREFIX = "mbr_"
+
+#: One holder at a time per Run for letting its members in and holding them:
+#: a Pause, Kill switch or Stop waits for an open that is letting members in,
+#: and the other way round. Reentrant, so an action taken from inside the open
+#: on the same thread goes through instead of waiting on itself.
+_member_locks = KeyedLocks(reentrant=True, name="run-members")
 
 
 # --------------------------------------------------------------------------- #
@@ -815,9 +822,12 @@ def _member_refusal(run, member) -> str | None:
 def _enter_members(run, version, day: date) -> None:
     """Let a direct Run's members in for ``day``: each one's entry in place and stamped.
 
-    The Run is read again first: a Pause committed while the open was running
-    must not be undone by it. A member refused, or one whose setting-up fails,
-    is not stamped, and an event says why; the others are let in.
+    Under the Run's member lock, so a Pause, Kill switch or Stop cannot slip in
+    between. The Run is read again before each member, so one that came in on
+    the same thread stops the rest, and once more after the last: if the Run is
+    no longer active, every member let in is held again. A member refused, or
+    one whose setting-up fails, is not stamped, and an event says why; the
+    others are let in.
     """
     import blueprints.python_strategy as host
     from sandbox import accounts
@@ -825,53 +835,62 @@ def _enter_members(run, version, day: date) -> None:
     from utils.strategy_mode import RUN_MEMBER_KIND
 
     session = _session()
-    session.refresh(run)
-    if run.status != "active":
-        return
-    members = _members(version)
-    for member in members:
-        host_id = _member_host_id(run, member)
-        try:
-            refusal = _member_refusal(run, member)
-            if refusal is None:
-                settings = member.settings
-                held = _account(run, SHARED_SEAT if version.mode == "shared" else member.seat)
-                host.add_source(
-                    host_id,
-                    name=member.label,
-                    script_file=version_copy(settings["code_hash"], settings["file_name"]),
-                    owner=run.owner,
-                    exchange=settings["exchange"],
-                    schedule=settings["schedule"],
-                    symbols=settings["symbols"],
-                    account_token=held.principal.rsplit(accounts.SEPARATOR, 1)[1],
-                    kind=RUN_MEMBER_KIND,
-                    env=settings.get("env") or {},
-                    run_day=day.isoformat(),
-                    run_id=run.id,
-                    seat=member.seat,
+    with _member_locks.hold(run.id):
+        members = _members(version)
+        for member in members:
+            session.refresh(run)
+            if run.status != "active":
+                break
+            host_id = _member_host_id(run, member)
+            try:
+                refusal = _member_refusal(run, member)
+                if refusal is None:
+                    settings = member.settings
+                    held = _account(run, SHARED_SEAT if version.mode == "shared" else member.seat)
+                    host.add_source(
+                        host_id,
+                        name=member.label,
+                        script_file=version_copy(settings["code_hash"], settings["file_name"]),
+                        owner=run.owner,
+                        exchange=settings["exchange"],
+                        schedule=settings["schedule"],
+                        symbols=settings["symbols"],
+                        account_token=held.principal.rsplit(accounts.SEPARATOR, 1)[1],
+                        kind=RUN_MEMBER_KIND,
+                        env=settings.get("env") or {},
+                        run_day=day.isoformat(),
+                        run_id=run.id,
+                        seat=member.seat,
+                    )
+                    continue
+            except Exception:
+                logger.exception("Run %s: %s could not be set up for %s", run.id, member.label, day)
+                refusal = (
+                    f"Today's open could not set up {member.label}. Pause the Run, then Start it, "
+                    "to try again."
                 )
-                continue
-        except Exception:
-            logger.exception("Run %s: %s could not be set up for %s", run.id, member.label, day)
-            refusal = (
-                f"Today's open could not set up {member.label}. Pause the Run, then Start it, "
-                "to try again."
+            host.clear_run_day(host_id)
+            _event(
+                run.id,
+                "member_not_let_in",
+                day=day.isoformat(),
+                seat=member.seat,
+                label=member.label,
+                reason=refusal,
             )
-        host.clear_run_day(host_id)
-        _event(
-            run.id,
-            "member_not_let_in",
-            day=day.isoformat(),
-            seat=member.seat,
-            label=member.label,
-            reason=refusal,
-        )
-        session.commit()
-    seats = {member.seat for member in members}
-    for host_id, config in host.run_member_entries(run.id):
-        if config.get("seat") not in seats:
-            host.remove_source(host_id)
+            session.commit()
+        session.refresh(run)
+        if run.status != "active":
+            _stop_members(run)  # held while it was letting them in: hold every one again
+            return
+        seats = {member.seat for member in members}
+        for host_id, config in host.run_member_entries(run.id):
+            if config.get("seat") in seats or host.remove_source(host_id):
+                continue
+            # Dropped by an edit, and its process would not stop: it keeps its
+            # entry, unstamped and unscheduled, and the next open tries again.
+            _event(run.id, "member_did_not_stop", label=config.get("name"), action="edit")
+            session.commit()
 
 
 def _stop_members(run) -> tuple[list[str], list[str]]:
@@ -969,7 +988,10 @@ def retire_sources(day: date) -> None:
     session = _session()
     for source in session.query(rdb.StrategyRunSource).filter_by(status="active"):
         if source.fingerprint not in needed:
-            host.remove_source(source.host_id)
+            if not host.remove_source(source.host_id):
+                # Kept, unscheduled, and retired again by the next pass.
+                logger.warning("Run source %s did not stop when retired; kept", source.name)
+                continue
             source.status = "stopped"
             logger.info("Run source %s retired: no Run trades it from %s", source.name, day)
     session.commit()
@@ -1084,11 +1106,13 @@ def pause(run_id: int, owner: str) -> dict:
     session = _session()
     run = _run(run_id, owner)
     if _is_direct(run) and run.status in ("active", "paused"):
-        if run.status == "active":
-            run.status = "paused"
-            _event(run.id, "paused")
-            session.commit()
-        _stopped, alive = _hold(run, "pause")
+        with _member_locks.hold(run.id):
+            session.refresh(run)
+            if run.status == "active":
+                run.status = "paused"
+                _event(run.id, "paused")
+                session.commit()
+            _stopped, alive = _hold(run, "pause")
         return {**get(run.id, owner), "did_not_stop": alive}
     if run.status != "active":
         raise RunError("Only a trading Run can be paused.")
@@ -1106,11 +1130,13 @@ def kill(run_id: int, owner: str) -> dict:
     run = _run(run_id, owner)
     alive = None
     if _is_direct(run):
-        if run.status == "active":
-            run.status = "paused"
-            _event(run.id, "paused")
-            _session().commit()
-        _stopped, alive = _hold(run, "kill")
+        with _member_locks.hold(run.id):
+            _session().refresh(run)
+            if run.status == "active":
+                run.status = "paused"
+                _event(run.id, "paused")
+                _session().commit()
+            _stopped, alive = _hold(run, "kill")
     elif run.status == "active":
         pause(run_id, owner)
     manager = SquareOffManager()
@@ -1134,13 +1160,15 @@ def stop(run_id: int, owner: str) -> dict:
     session = _session()
     run = _run(run_id, owner)
     if _is_direct(run) and run.status != "draft":
-        if run.status != "stopped":
-            run.status = "stopped"
-            _event(run.id, "stopped")
-            session.commit()
-        stopped, alive = _hold(run, "stop")
-        for host_id in stopped:
-            host.remove_source(host_id)
+        with _member_locks.hold(run.id):
+            session.refresh(run)
+            if run.status != "stopped":
+                run.status = "stopped"
+                _event(run.id, "stopped")
+                session.commit()
+            stopped, alive = _hold(run, "stop")
+            for host_id in stopped:
+                host.remove_source(host_id)
         return {**get(run.id, owner), "did_not_stop": alive}
     if run.status == "stopped":
         return get(run.id, owner)

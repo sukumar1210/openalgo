@@ -67,9 +67,15 @@ class RecordedHost:
             entry.pop(key, None)
 
     def remove_source(self, host_id):
+        """As the host's: an entry whose process would not stop is kept, unstamped."""
         self.log.append(("remove", host_id))
         self.remove.append(host_id)
+        stopped, _message = self.stop_result
+        if not stopped and host_id in self.alive and host_id in self.entries:
+            self.entries[host_id]["run_day"] = None
+            return False
         self.entries.pop(host_id, None)
+        return True
 
     def run_member_entries(self, run_id):
         return [

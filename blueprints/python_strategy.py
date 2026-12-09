@@ -2526,16 +2526,25 @@ def clear_run_day(host_id: str) -> bool:
     return _update_config(host_id, {"run_day": None})
 
 
-def remove_source(host_id: str) -> None:
-    """Stop and forget a Run's source; its pinned copy goes with it."""
+def remove_source(host_id: str) -> bool:
+    """Stop and forget a Run's entry; its pinned copy goes with it. True when it is gone.
+
+    A process that would not stop keeps its entry, unscheduled and with no day
+    stamp, so it can still be found and stopped, and False says so: forgetting
+    it would leave a live process trading an account that nothing tracks.
+    """
     if get_strategy_config(host_id) is None:
-        return
-    stop_strategy_process(host_id)
+        return True
+    stopped, _message = stop_strategy_process(host_id)
     unschedule_strategy(host_id)
+    if not stopped and _strategy_may_still_be_running(host_id):
+        _update_config(host_id, {"run_day": None})
+        return False
     with PROCESS_LOCK:
         STRATEGY_CONFIGS.pop(host_id, None)
     save_configs()
     (STRATEGIES_DIR / f"{host_id}.py").unlink(missing_ok=True)
+    return True
 
 
 def unschedule_strategy(strategy_id):
