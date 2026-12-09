@@ -1021,14 +1021,22 @@ def retire_sources(day: date) -> None:
     session.commit()
 
 
+#: The day the calendar warning was last given: once a day per process, not per open.
+_calendar_warned: dict[str, date] = {}
+
+
 def _calendar_warning(day: date) -> None:
     """Say loudly when the market calendar has no holidays for this year, or from December the next.
 
     A year with no holiday rows reads every weekday as a trading day, so Runs
-    would open, and their strategies trade, on exchange holidays.
+    would open, and their strategies trade, on exchange holidays. Said once a
+    day: the open runs at 09:05 and again on every catch-up.
     """
     from database.market_calendar_db import get_holidays_by_year
 
+    if _calendar_warned.get("day") == day:
+        return
+    _calendar_warned["day"] = day
     years = [day.year] + ([day.year + 1] if day.month == 12 else [])
     try:
         missing = [year for year in years if not get_holidays_by_year(year)]

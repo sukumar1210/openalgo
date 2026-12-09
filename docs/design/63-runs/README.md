@@ -308,12 +308,13 @@ compared and have no Health. Copied Runs' sources are not compared.
 A launcher member also has `runtime_status` (see "Runtime status"). Direct Runs
 have no backtests yet: each strategy can be backtested from Research.
 
-**Known limits of direct Runs:**
+**Known gaps of direct Runs:**
 - An account is created in the Sandbox database and linked to its Run in the
   research database: two databases, so no one transaction covers both. If the
   app dies between the two commits, the account exists unlinked and the next
   open opens another for that seat; the unlinked one holds its money and
-  trades nothing. A recovery pass is future work.
+  trades nothing. A recovery pass that links or closes such an account at the
+  next open is future work.
 - Ledger names are compared among direct Runs' launcher members only. A
   /python strategy or a copied Run's source that inherits the same
   `ALGO_PAPER_RUN` from `.env` can share a ledger with a direct member: give

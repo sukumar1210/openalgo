@@ -837,7 +837,11 @@ def test_a_missing_holiday_calendar_is_said_loudly(world, monkeypatch):
     monkeypatch.setattr(
         calendar, "get_holidays_by_year", lambda year: [] if year == 2027 else [{"date": "x"}]
     )
+    monkeypatch.setattr(run_service, "_calendar_warned", {})
     run_service._calendar_warning(date(2026, 11, 30))
     assert warned == []  # November: next year is not checked yet
     run_service._calendar_warning(date(2026, 12, 1))
+    run_service._calendar_warning(date(2026, 12, 1))  # the catch-up, the same day
     assert len(warned) == 1 and warned[0][1] == 2027
+    run_service._calendar_warning(date(2026, 12, 2))
+    assert len(warned) == 2  # and again the next day
