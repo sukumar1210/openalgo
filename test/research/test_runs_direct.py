@@ -761,3 +761,83 @@ def test_a_dropped_member_that_will_not_stop_is_kept_named_and_tried_again(world
     assert (event["label"], event["action"]) == ("Beta", "edit")
     # A Pause holds it with the rest, and names it while it still runs.
     assert run_service.pause(run["id"], world.owner)["did_not_stop"] == ["Beta"]
+
+
+# --------------------------------------------------------------------------- #
+# What the definition refuses, and money exact to the paisa
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("capital", ["nan", "inf", 1e300, -5, "a lot"])
+def test_a_capital_that_is_not_an_amount_is_refused(world, capital):
+    from services.run_service import RunError
+
+    with pytest.raises(RunError):
+        _create(world, capital=capital)
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", 1e300])
+def test_an_allocation_that_is_not_an_amount_is_refused(world, value):
+    from services.run_service import RunError
+
+    with pytest.raises(RunError):
+        _create(world, members=[_member("alpha", "Alpha", allocation=("fixed", value))])
+
+
+@pytest.mark.parametrize(
+    "schedule, sentence",
+    [
+        ({**SCHEDULE, "days": 5}, "Pick at least one day from Monday to Friday for Alpha."),
+        ("09:20-15:10", "Give Alpha a schedule: a start, a stop and its days."),
+    ],
+    ids=["days-not-a-list", "schedule-not-an-object"],
+)
+def test_a_schedule_of_the_wrong_shape_is_refused_not_replaced(world, schedule, sentence):
+    from services.run_service import RunError
+
+    with pytest.raises(RunError) as refused:
+        _create(world, members=[{**_member("alpha", "Alpha"), "schedule": schedule}])
+    assert str(refused.value) == sentence
+
+
+@pytest.mark.parametrize("capital", [1000000, 1000000.01, 999999.99, 333333.33, 100, 12345678.9])
+@pytest.mark.parametrize("count", [2, 3, 7])
+def test_shared_shares_add_up_to_the_capital_exactly(capital, count):
+    from decimal import Decimal
+
+    from services.run_service import _equal_shares
+
+    shares = _equal_shares(capital, count)
+    assert all(Decimal(str(s)) == Decimal(str(s)).quantize(Decimal("0.01")) for s in shares)
+    assert sum(Decimal(str(s)) for s in shares) == Decimal(str(capital)).quantize(Decimal("0.01"))
+    assert max(shares) - min(shares) < 0.01 * count  # equal, the last taking the paise left
+
+
+def test_an_unreadable_balance_puts_the_open_off_instead_of_guessing(world, monkeypatch):
+    from sandbox import accounts
+    from services import run_service
+
+    run = _start(world, _create(world), monkeypatch)
+    run_service.close_day(run["id"], DAY1)
+    monkeypatch.setattr(accounts, "equity", lambda principal: None)
+    _clock(monkeypatch, DAY2, 9, 5)
+    run_service.open_days(run_service.datetime.now(run_service.IST))
+
+    assert run_service._days(run["id"], DAY2) == []  # no capital recorded from nothing
+    (event,) = _events(run["id"], "not_opened")
+    assert "could not be read" in event["reason"]
+
+
+def test_a_missing_holiday_calendar_is_said_loudly(world, monkeypatch):
+    import database.market_calendar_db as calendar
+    from services import run_service
+
+    warned = []
+    monkeypatch.setattr(run_service.logger, "warning", lambda *a: warned.append(a))
+    monkeypatch.setattr(
+        calendar, "get_holidays_by_year", lambda year: [] if year == 2027 else [{"date": "x"}]
+    )
+    run_service._calendar_warning(date(2026, 11, 30))
+    assert warned == []  # November: next year is not checked yet
+    run_service._calendar_warning(date(2026, 12, 1))
+    assert len(warned) == 1 and warned[0][1] == 2027

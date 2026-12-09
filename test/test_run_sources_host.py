@@ -283,3 +283,12 @@ def test_an_entry_that_was_not_running_is_removed(member_host, monkeypatch):
     monkeypatch.setattr(module, "_strategy_may_still_be_running", lambda sid: False)
     assert module.remove_source(MEMBER) is True
     assert MEMBER not in module.STRATEGY_CONFIGS
+
+
+def test_a_cleared_stamp_is_saved_so_a_restart_does_not_bring_it_back(member_host, monkeypatch):
+    module = member_host.module
+    _member(member_host)
+    saved = []
+    monkeypatch.setattr(module, "save_configs", lambda: saved.append(True) or True)
+    module.clear_run_day(MEMBER)
+    assert saved, "the cleared stamp must reach the saved configs"

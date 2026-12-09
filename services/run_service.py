@@ -34,6 +34,7 @@ modelled; other exchanges come later.
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
 from datetime import date, datetime, timedelta
@@ -98,6 +99,8 @@ HHMM = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 LEDGER_SETTING = "ALGO_PAPER_RUN"
 #: The ledger names the status reader accepts (services/run_status.NAME).
 LEDGER_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+#: More than any Sandbox Run could hold: 10,000 crore. A value past it is a typo or worse.
+MAX_CAPITAL = 1e11
 MEMBER_ID_PREFIX = "mbr_"
 
 #: One holder at a time per Run for letting its members in and holding them:
@@ -211,7 +214,10 @@ def _members(version) -> list:
 
 def _member_schedule(label: str, asked, config: dict) -> dict:
     """A direct member's own schedule, checked: a field not given is the library entry's."""
-    asked = asked if isinstance(asked, dict) else {}
+    if asked is None:
+        asked = {}
+    if not isinstance(asked, dict):
+        raise RunError(f"Give {label} a schedule: a start, a stop and its days.")
     start = asked.get("start", config.get("schedule_start"))
     stop = asked.get("stop", config.get("schedule_stop"))
     days = asked.get("days", config.get("schedule_days"))
@@ -226,7 +232,9 @@ def _member_schedule(label: str, asked, config: dict) -> dict:
         raise RunError(f"Give {label} a stop time, 15:30 or earlier.")
     if stop <= start:
         raise RunError(f"Stop {label} after its start time.")
-    chosen = {d.lower()[:3] for d in days or [] if isinstance(d, str)}
+    if not isinstance(days, (list, tuple)) or not all(isinstance(d, str) for d in days):
+        raise RunError(f"Pick at least one day from Monday to Friday for {label}.")
+    chosen = {d.lower()[:3] for d in days}
     if not chosen or not chosen <= set(WEEKDAYS):
         raise RunError(f"Pick at least one day from Monday to Friday for {label}.")
     return {"start": start, "stop": stop, "days": [d for d in WEEKDAYS if d in chosen]}
@@ -309,9 +317,10 @@ def _ledger_refusal(owner: str, run_id, frozen: list[dict]) -> str | None:
 
 
 def _equal_shares(capital: float, count: int) -> list[float]:
-    """A Shared direct Run's fixed shares: equal, adding up to its capital."""
-    share = round(capital / count, 2)
-    return [share] * (count - 1) + [round(capital - share * (count - 1), 2)]
+    """A Shared direct Run's fixed shares: equal to the paisa, adding up to its capital exactly."""
+    whole = Decimal(str(capital)).quantize(Decimal("0.01"))
+    share = (whole / count).quantize(Decimal("0.01"), rounding="ROUND_DOWN")
+    return [float(share)] * (count - 1) + [float(whole - share * (count - 1))]
 
 
 def _definition(
@@ -351,8 +360,10 @@ def _definition(
         capital = float(capital)
     except (TypeError, ValueError):
         capital = 0.0
-    if capital <= 0:
-        raise RunError("Give the Run some capital.")
+    if not math.isfinite(capital) or capital <= 0:
+        raise RunError("Give the Run some capital, as an amount in rupees.")
+    if capital > MAX_CAPITAL:
+        raise RunError("Give the Run a capital of at most 10,000 crore.")
     if mode not in MODES:
         raise RunError("Choose Isolated or Shared.")
     if policy not in rc.POLICIES:
@@ -365,7 +376,10 @@ def _definition(
     if limit not in rc.LIMITS:
         raise RunError("Choose how the members' exposure limit is set.")
     if loss_limit_pct is not None:
-        loss_limit_pct = float(loss_limit_pct)
+        try:
+            loss_limit_pct = float(loss_limit_pct)
+        except (TypeError, ValueError):
+            loss_limit_pct = 0.0
         if not 0 < loss_limit_pct <= 100:
             raise RunError("A daily loss limit is a percentage between 0 and 100.")
     if not members:
@@ -409,6 +423,8 @@ def _definition(
         try:
             value = float(raw.get("allocation_value"))
         except (TypeError, ValueError):
+            value = 0.0
+        if not math.isfinite(value) or value > MAX_CAPITAL:
             value = 0.0
         if kind not in ("fixed", "percent") or value <= 0:
             raise RunError(f"Give {label} an allocation: an amount, or a share of the Run.")
@@ -746,9 +762,17 @@ def open_day(run_id: int, day: date) -> DayOpen:
         closing = {}
         for seat in seats:
             held = _account(run, seat)
-            value = accounts.equity(held.principal) if held else None
-            if value is not None:
-                closing[seat] = value
+            if held is None:
+                continue  # a new seat: it opens with its allocation
+            value = accounts.equity(held.principal)
+            if value is None:
+                # Unreadable is not a value: recording the allocation instead
+                # would hand the account a capital it does not hold.
+                raise RunError(
+                    "A Sandbox account of this Run could not be read, so today's open was put "
+                    "off. It is tried again when OpenAlgo next starts, or press Pause and Start."
+                )
+            closing[seat] = value
         opened = rc.day_open(version.policy, allocated, closing)
         for seat, (capital, transfer) in opened.items():
             rows[seat] = rdb.StrategyRunDay(
@@ -897,8 +921,8 @@ def _stop_members(run) -> tuple[list[str], list[str]]:
     """Hold a direct Run's members: every stamp cleared first, then each process stopped.
 
     Returns the host ids that stopped and the labels that did not. A stop that
-    fails because nothing was running, or a stop already under way, is not a
-    process that did not stop: only one the host still sees as alive is.
+    fails because nothing was running is not a process that did not stop; one
+    the host still sees as alive, or still stopping, is, and is asked again.
     """
     import blueprints.python_strategy as host
 
@@ -997,9 +1021,32 @@ def retire_sources(day: date) -> None:
     session.commit()
 
 
+def _calendar_warning(day: date) -> None:
+    """Say loudly when the market calendar has no holidays for this year, or from December the next.
+
+    A year with no holiday rows reads every weekday as a trading day, so Runs
+    would open, and their strategies trade, on exchange holidays.
+    """
+    from database.market_calendar_db import get_holidays_by_year
+
+    years = [day.year] + ([day.year + 1] if day.month == 12 else [])
+    try:
+        missing = [year for year in years if not get_holidays_by_year(year)]
+    except Exception:
+        logger.exception("Runs: the market calendar could not be read")
+        return
+    for year in missing:
+        logger.warning(
+            "Runs: the market calendar has no holidays for %s. Every weekday of it reads as a "
+            "trading day, so Runs would open on exchange holidays. Update the holiday calendar.",
+            year,
+        )
+
+
 def open_days(now: datetime | None = None) -> None:
     """Open today's day for every active Run (the 09:05 job, and at start-up)."""
     day = (now or datetime.now(IST)).date()
+    _calendar_warning(day)
     for run in _session().query(rdb.StrategyRun).filter_by(status="active").all():
         try:
             open_day(run.id, day)

@@ -307,6 +307,25 @@ compared and have no Health. Copied Runs' sources are not compared.
 
 A launcher member also has `runtime_status` (see "Runtime status"). Direct Runs
 have no backtests yet: each strategy can be backtested from Research.
+
+**Known limits of direct Runs:**
+- An account is created in the Sandbox database and linked to its Run in the
+  research database: two databases, so no one transaction covers both. If the
+  app dies between the two commits, the account exists unlinked and the next
+  open opens another for that seat; the unlinked one holds its money and
+  trades nothing. A recovery pass is future work.
+- Ledger names are compared among direct Runs' launcher members only. A
+  /python strategy or a copied Run's source that inherits the same
+  `ALGO_PAPER_RUN` from `.env` can share a ledger with a direct member: give
+  each runtime its own.
+- Every strategy process, a member's included, inherits the container's
+  environment, `API_KEY_PEPPER` among it, as every /python strategy always has.
+- The market calendar decides trading days. A year with no holiday rows reads
+  every weekday as a trading day, so the 09:05 open logs a warning when the
+  current year, or from December the next, has none.
+- An account whose balance cannot be read at the open puts that day's open off
+  with a `not_opened` event, rather than recording an allocation it does not
+  hold.
 `GET /runs/api/form-options` gives the Run form the setting names and which
 strategies are launchers.
 
