@@ -8,6 +8,23 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Runs: Direct Runs on the Run form and the Run page (fork)
+
+- **New: a Run can trade Direct, from the Run form.** It is the default for a
+  new Run. Each strategy places its own orders in the Run's own Sandbox
+  account, on a schedule and with settings set on the Run, and one strategy can
+  be in several Runs. In a Shared Run every strategy is given the whole Run's
+  value as its capital, and they draw on one margin.
+- A strategy in a Direct Run starts at 09:15 or later and stops by 15:30,
+  Monday to Friday. The form fills each one in from the strategy: the first
+  takes the Run's name, a launcher its ledger name (ALGO_PAPER_RUN).
+- **The Run page shows each strategy's state today** (Running, Waiting, Stopped
+  for today, Not let in today, Error) with the reason, its schedule and, for an
+  algo-trading runtime, its Health. Pause now asks first and says what stays
+  held; a strategy whose process does not stop is named with what to do next.
+- Direct Runs keep their results and cannot be backtested yet. Their daily loss
+  limit and kill switch act on intraday positions only.
+
 ### Runs: choose what the P&L page shows, and hide the page (fork)
 
 - **New: a filter on the P&L page.** One dropdown lists every Run, the main
