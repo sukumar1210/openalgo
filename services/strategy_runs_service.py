@@ -117,6 +117,7 @@ def today_state(config: dict, now: datetime) -> Today:
     weekday = now.strftime("%a").lower()
     if (
         not config.get("is_scheduled")
+        or config.get("manually_stopped")  # saved stopped, or stopped: nothing starts it today
         or config.get("paused_reason") in CLOSED_DAY_PAUSES
         or (days and weekday not in days)
     ):
@@ -389,7 +390,7 @@ def overview(owner: str, now: datetime | None = None) -> dict:
     from sandbox import accounts
 
     now = now or datetime.now(IST)
-    rows, unavailable, unbound = [], [], []
+    rows, unavailable = [], []
     for sid, config in _owned(owner):
         bound = host._bound_account(config)
         if bound.state is host.AccountState.OPEN:
@@ -408,8 +409,6 @@ def overview(owner: str, now: datetime | None = None) -> dict:
                     "message": bound.unavailable_because,
                 }
             )
-        else:
-            unbound.append({"id": sid, "name": config.get("name") or sid})
     totals = {
         "capital": sum(r["money"]["capital"] for r in rows),
         "equity": sum(r["money"]["equity"] for r in rows),
@@ -428,7 +427,6 @@ def overview(owner: str, now: datetime | None = None) -> dict:
         "totals": totals,
         "main_book": _or_else(lambda: _main_book(owner, now), None, "the main book"),
         "unavailable": unavailable,
-        "without_account": unbound,
         "closed_accounts": _or_else(lambda: closed_accounts(owner), [], "the closed accounts"),
     }
 
@@ -487,11 +485,8 @@ def run(owner: str, strategy_id: str, now: datetime | None = None) -> dict:
     if bound.state is host.AccountState.UNAVAILABLE:
         return {**base, "account_state": "unavailable", "message": bound.unavailable_because}
     if bound.state is not host.AccountState.OPEN:
-        return {
-            **base,
-            "account_state": "none",
-            "before_opening": before_opening(owner, strategy_id, config),
-        }
+        # Strategy accounts are retired: a Run gives a strategy capital of its own.
+        return {**base, "account_state": "none"}
 
     principal = bound.principal
     account = accounts.get(principal)
@@ -507,29 +502,6 @@ def run(owner: str, strategy_id: str, now: datetime | None = None) -> dict:
         "orderbook": list(((orders or {}).get("data") or {}).get("orders") or []),
         "tradebook": list((trades or {}).get("data") or []),
         "events": _money_events(principal),
-    }
-
-
-def before_opening(owner: str, strategy_id: str, config: dict) -> dict:
-    """What has to be true before an account can be opened, checked now.
-
-    The same checks the bind refuses on (blueprints/python_strategy.bind_account_route),
-    shown before the button rather than after it.
-    """
-    from services.research_hosted_service import open_sandbox_orders, open_sandbox_positions
-
-    try:
-        held = open_sandbox_positions(strategy_id, owner=owner)
-        resting = open_sandbox_orders(strategy_id, owner=owner)
-        readable = True
-    except Exception:
-        logger.exception("Runs: the main book of strategy %s could not be read", strategy_id)
-        held, resting, readable = [], [], False
-    return {
-        "stopped": not config.get("is_running"),
-        "main_book_readable": readable,
-        "held": sorted({p["symbol"] for p in held}),
-        "resting": sorted({o["symbol"] for o in resting}),
     }
 
 

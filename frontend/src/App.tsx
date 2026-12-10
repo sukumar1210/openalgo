@@ -58,7 +58,6 @@ const StrategyDashboard = lazy(() => import('@/pages/StrategyDashboard'))
 // Runs: strategies trading together with money of their own (fork)
 const RunsHome = lazy(() => import('@/pages/runs/RunsHome'))
 const StrategyRun = lazy(() => import('@/pages/runs/StrategyRun'))
-const RunsIndex = lazy(() => import('@/pages/runs/RunsIndex'))
 const RunForm = lazy(() => import('@/pages/runs/RunForm'))
 const RunDetail = lazy(() => import('@/pages/runs/RunDetail'))
 const PnlDashboard = lazy(() => import('@/pages/runs/PnlDashboard'))
@@ -235,7 +234,7 @@ function App() {
                 <Route path="/strategy-dashboard" element={<StrategyDashboard />} />
                 <Route path="/runs" element={<RunsHome />} />
                 <Route path="/runs/strategy/:strategyId" element={<StrategyRun />} />
-                <Route path="/runs/scenarios" element={<RunsIndex />} />
+                <Route path="/runs/scenarios" element={<Navigate to="/runs" replace />} />
                 <Route path="/runs/new" element={<RunForm />} />
                 <Route path="/runs/pnl" element={<PnlDashboard />} />
                 <Route path="/runs/compare" element={<CompareRuns />} />

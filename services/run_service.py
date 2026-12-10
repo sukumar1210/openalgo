@@ -37,6 +37,7 @@ import hashlib
 import math
 import os
 import re
+from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
@@ -1324,9 +1325,12 @@ def get(run_id: int, owner: str, detail: bool = False) -> dict:
         .order_by(rdb.StrategyRunDay.trade_date, rdb.StrategyRunDay.seat)
     ]
     version = _version_dict(current)
+    split = None
     if current.execution == DIRECT:
         states = _member_states(run, current)
         version["members"] = [{**m, **states[m["seat"]]} for m in version["members"]]
+        if current.mode == "shared":
+            split = _split(run, current, today)
     return {
         "id": run.id,
         "name": run.name,
@@ -1339,6 +1343,8 @@ def get(run_id: int, owner: str, detail: bool = False) -> dict:
         },
         "days": days,
         "today": _today_state(run, current),
+        "money": _run_money(run, today),
+        "split": split,
         **(
             {
                 "copies": _copies(run, today),
@@ -1457,14 +1463,175 @@ def _member_states(run, version) -> dict[str, dict]:
     return out
 
 
+def _add_money(total: dict, part: dict) -> None:
+    for field in ("capital", "equity", "cash", "margin_used", "unrealized"):
+        total[field] += part[field]
+    for period in ("today", "total"):
+        for field in ("gross", "charges", "net"):
+            total[period][field] += part[period][field]
+
+
+def _run_money(run, today: date) -> dict:
+    """A Run's money over every account it ever opened, a removed member's too.
+
+    PR #9's per-account reader, summed: what was put in, what it is worth now,
+    and today's and the total gross, charges and net, open P&L included.
+    """
+    from services import strategy_runs_service as srs
+
+    total = {
+        "capital": 0.0,
+        "equity": 0.0,
+        "cash": 0.0,
+        "margin_used": 0.0,
+        "unrealized": 0.0,
+        "today": {"gross": 0.0, "charges": 0.0, "net": 0.0},
+        "total": {"gross": 0.0, "charges": 0.0, "net": 0.0},
+    }
+    for held in _session().query(rdb.StrategyRunAccount).filter_by(run_id=run.id):
+        _add_money(total, srs.money(held.principal, today, srs.days(held.principal, today)))
+    return {**total, "initial_capital": total.pop("capital")}
+
+
+def _open_positions_count(run) -> int:
+    """How many positions the Run's accounts hold now, without pricing them."""
+    from sandbox.position_manager import PositionManager
+
+    count = 0
+    for held in _session().query(rdb.StrategyRunAccount).filter_by(run_id=run.id):
+        ok, response, _status = PositionManager(held.principal).get_open_positions(update_mtm=False)
+        count += sum(1 for p in (response.get("data") or []) if ok and p.get("quantity"))
+    return count
+
+
+def _split(run, version, today: date) -> dict:
+    """A Shared direct Run's figures by strategy, and what no strategy's name claims.
+
+    Today: each strategy's fills are today's trades of the account carrying its
+    label (and its share of the square-off), booked at the account's own last
+    prices; "Not attributed" is the account's own figure minus their sum. Each
+    booked day: the existing day-by-day attribution, and the day's row minus it.
+    """
+    import blueprints.python_strategy as host
+    from portfolio.strategy_pnl import SQUARE_OFF_TAG, attribute, book, daily_results
+    from services import strategy_runs_service as srs
+    from services.strategy_performance_service import sandbox_trades
+
+    held = _account(run, SHARED_SEAT)
+    if held is None:
+        return {"today": None, "days": []}
+    day = today.isoformat()
+    trades = [t for t in sandbox_trades(held.principal) if t["timestamp"].date() == today]
+    positions = srs._open_positions(held.principal)
+    ltp = {(p["symbol"], p["exchange"], p["product"]): p.get("ltp") or 0.0 for p in positions}
+    labels = {m.label for m in _members(version)}
+    started = {
+        e.get("name")
+        for _sid, e in host.run_member_entries(run.id)
+        if str(e.get("last_started") or "").startswith(day)
+    }
+    members, sums = [], {"gross": 0.0, "charges": 0.0}
+    held_by_members: dict[tuple, int] = defaultdict(int)
+    for member in _members(version):
+        fills = attribute(trades, {member.label})
+        booked = book(fills, ltp, today)
+        charges = next((d["charges"] for d in daily_results(fills, today) if d["date"] == day), 0.0)
+        gross = booked["summary"]["today_total_mtm"]
+        open_ = [p for p in booked["positions"] if p["quantity"]]
+        for p in open_:
+            held_by_members[(p["symbol"], p["exchange"], p["product"])] += p["quantity"]
+        sums["gross"] += gross
+        sums["charges"] += charges
+        members.append(
+            {
+                "label": member.label,
+                "gross": gross,
+                "charges": charges,
+                "net": gross - charges,
+                "positions": [
+                    {k: p[k] for k in ("symbol", "exchange", "product", "quantity")} for p in open_
+                ],
+                "fills": sum(1 for f in fills if f.get("reason") == "signal"),
+            }
+        )
+    account = srs.money(held.principal, today, srs.days(held.principal, today))["today"]
+    unclaimed = [t for t in trades if t["strategy"] not in labels | {SQUARE_OFF_TAG}]
+    not_attributed = {
+        "gross": account["gross"] - sums["gross"],
+        "charges": account["charges"] - sums["charges"],
+        "net": account["net"] - (sums["gross"] - sums["charges"]),
+        "positions": [
+            {
+                "symbol": p["symbol"],
+                "exchange": p["exchange"],
+                "product": p["product"],
+                "quantity": p["quantity"]
+                - held_by_members[(p["symbol"], p["exchange"], p["product"])],
+            }
+            for p in positions
+            if p.get("quantity")
+            and p["quantity"] != held_by_members[(p["symbol"], p["exchange"], p["product"])]
+        ],
+        "fills": len(unclaimed),
+    }
+    flagged = [
+        m["label"] for m in members if m["label"] in started and not m["fills"] and unclaimed
+    ]
+    booked_days = []
+    rows = {
+        r.trade_date: r
+        for r in _session().query(rdb.StrategyRunDay).filter_by(run_id=run.id, seat=SHARED_SEAT)
+        if r.closed_at is not None
+    }
+    per_member = {
+        m.label: {d["date"]: d for d in _shared_member_daily(run, m.seat, None, None)}
+        for m in _members(version)
+    }
+    for date_, row in sorted(rows.items()):
+        parts = [
+            {
+                "label": label,
+                **{f: d.get(date_, {}).get(f, 0.0) for f in ("gross", "charges", "net")},
+            }
+            for label, d in per_member.items()
+        ]
+        booked_days.append(
+            {
+                "date": date_,
+                "members": parts,
+                "not_attributed": {
+                    f: (getattr(row, f) or 0.0) - sum(p[f] for p in parts)
+                    for f in ("gross", "charges", "net")
+                },
+            }
+        )
+    return {
+        "today": {"members": members, "not_attributed": not_attributed, "flagged": flagged},
+        "days": booked_days,
+    }
+
+
 def list_runs(owner: str) -> list[dict]:
+    """Every Run of ``owner``, newest first, with its money, open positions and Health."""
+    from services import run_status
+
     session = _session()
-    return [
-        get(run.id, owner)
-        for run in session.query(rdb.StrategyRun)
+    out = []
+    for run in (
+        session.query(rdb.StrategyRun)
         .filter_by(owner=owner)
         .order_by(rdb.StrategyRun.created_at.desc())
-    ]
+    ):
+        answer = get(run.id, owner)
+        states = [
+            m["runtime_status"]["state"]
+            for m in answer["version"]["members"]
+            if m.get("runtime_status")
+        ]
+        answer["open_positions"] = _open_positions_count(run)
+        answer["health"] = run_status.worst(states)
+        out.append(answer)
+    return out
 
 
 # --------------------------------------------------------------------------- #

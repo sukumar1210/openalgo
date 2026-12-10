@@ -918,3 +918,129 @@ def test_a_member_still_running_after_the_hold_at_the_end_of_the_open_is_named(w
     _start(world, run, monkeypatch)
     events = _events(run["id"], "member_did_not_stop")
     assert [(e["label"], e["action"]) for e in events] == [("Alpha", "pause")]
+
+
+# --------------------------------------------------------------------------- #
+# /runs: each Run's money, and a Shared Run split by strategy
+# --------------------------------------------------------------------------- #
+
+
+def _trade(principal, strategy, action, quantity, price):
+    import uuid
+    from datetime import datetime, time
+    from decimal import Decimal
+
+    from database.sandbox_db import SandboxTrades, db_session
+
+    db_session.add(
+        SandboxTrades(
+            tradeid=uuid.uuid4().hex, orderid=uuid.uuid4().hex, user_id=principal,
+            symbol="RELIANCE", exchange="NSE", action=action, quantity=quantity,
+            price=Decimal(str(price)), product="MIS", strategy=strategy,
+            trade_timestamp=datetime.combine(DAY1, time(11, 0)),
+        )
+    )  # fmt: skip
+    db_session.commit()
+
+
+def test_a_runs_money_counts_every_account_it_opened(world, monkeypatch):
+    from services import run_service
+
+    run = _start(world, _create(world), monkeypatch)
+    money = run_service.get(run["id"], world.owner)["money"]
+    assert money["initial_capital"] == pytest.approx(500000.0)  # 3,00,000 and 2,00,000
+    assert money["equity"] == pytest.approx(500000.0)
+    assert money["today"]["net"] == pytest.approx(0.0)
+
+
+def test_the_runs_list_carries_open_positions_and_the_worst_health(world, monkeypatch):
+    from services import run_service, run_status
+
+    _launchers(world)
+    states = {"a1": "healthy", "b1": "warning"}
+    monkeypatch.setattr(
+        run_status, "read", lambda name, now: {"state": states[name], "message": name}
+    )
+    _start(world, _create(world, members=[
+        _member("alpha", "Alpha", env={"ALGO_PAPER_RUN": "a1"}),
+        _member("beta", "Beta", env={"ALGO_PAPER_RUN": "b1"}),
+    ]), monkeypatch)  # fmt: skip
+    from sandbox.position_manager import PositionManager
+
+    # Each account holds one position and one it has closed (quantity 0).
+    monkeypatch.setattr(
+        PositionManager,
+        "get_open_positions",
+        lambda self, update_mtm=False: (True, {"data": [{"quantity": 10}, {"quantity": 0}]}, 200),
+    )
+    (row,) = run_service.list_runs(world.owner)
+    assert row["health"] == "warning"
+    assert row["open_positions"] == 2  # one held in each member's account
+
+
+def test_a_shared_runs_day_is_split_by_strategy_and_what_no_name_claims(world, monkeypatch):
+    from services import run_service
+
+    members = [_member("alpha", "A", allocation=("percent", 100)), _member("beta", "B")]
+    run = _start(
+        world, _create(world, mode="shared", capital=1000000, members=members), monkeypatch
+    )
+    account = run["accounts"]["run"]
+    _trade(account, "A", "BUY", 10, 100)
+    _trade(account, "A", "SELL", 10, 110)  # +100
+    _trade(account, "B", "BUY", 10, 100)
+    _trade(account, "B", "SELL", 10, 105)  # +50
+    _trade(account, "", "BUY", 10, 100)
+    _trade(account, "", "SELL", 10, 103)  # +30, placed by hand: no strategy's name
+
+    split = run_service.get(run["id"], world.owner)["split"]["today"]
+    gross = {m["label"]: m["gross"] for m in split["members"]}
+    assert gross == pytest.approx({"A": 100.0, "B": 50.0})
+    assert split["not_attributed"]["gross"] == pytest.approx(30.0)
+    assert split["not_attributed"]["fills"] == 2
+    whole = run_service.get(run["id"], world.owner)["money"]["today"]
+    for field in ("gross", "charges", "net"):
+        assert sum(m[field] for m in split["members"]) + split["not_attributed"][field] == (
+            pytest.approx(whole[field])
+        )
+
+
+def test_a_strategy_that_ran_but_named_none_of_the_trades_is_flagged(world, monkeypatch):
+    from services import run_service
+
+    members = [_member("alpha", "A", allocation=("percent", 100)), _member("beta", "B")]
+    run = _start(
+        world, _create(world, mode="shared", capital=1000000, members=members), monkeypatch
+    )
+    for _sid, entry in world.host.entries.items():
+        entry["last_started"] = "2026-10-15T09:20:01+05:30"
+    account = run["accounts"]["run"]
+    _trade(account, "A", "BUY", 10, 100)
+    _trade(account, "A", "SELL", 10, 110)
+    _trade(account, "mystery", "BUY", 10, 100)  # B's orders, but not named B
+    _trade(account, "mystery", "SELL", 10, 101)
+    split = run_service.get(run["id"], world.owner)["split"]["today"]
+    assert split["flagged"] == ["B"]
+
+
+def test_what_the_account_holds_beyond_its_strategies_is_not_attributed(world, monkeypatch):
+    from services import run_service
+    from services import strategy_runs_service as srs
+
+    members = [_member("alpha", "A", allocation=("percent", 100)), _member("beta", "B")]
+    run = _start(
+        world, _create(world, mode="shared", capital=1000000, members=members), monkeypatch
+    )
+    account = run["accounts"]["run"]
+    _trade(account, "A", "BUY", 10, 100)  # A still holds 10
+    real = srs._open_positions
+    held = {"symbol": "RELIANCE", "exchange": "NSE", "product": "MIS", "quantity": 15, "ltp": 101.0}
+    monkeypatch.setattr(
+        srs, "_open_positions", lambda p: [dict(held)] if p == account else real(p)
+    )  # the account holds 15: A's 10 and 5 bought by hand
+
+    split = run_service.get(run["id"], world.owner)["split"]["today"]
+    (alpha,) = [m for m in split["members"] if m["label"] == "A"]
+    where = {"symbol": "RELIANCE", "exchange": "NSE", "product": "MIS"}
+    assert alpha["positions"] == [{**where, "quantity": 10}]
+    assert split["not_attributed"]["positions"] == [{**where, "quantity": 5}]

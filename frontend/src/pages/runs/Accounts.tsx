@@ -42,10 +42,9 @@ export default function Accounts() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Accounts</h1>
         <p className="text-muted-foreground">
-          Money of its own inside one Sandbox: a scenario's strategies each trade an account (or a
-          shared scenario one between them), and each source trades its own. Strategies started from
-          Python Strategies trade the main account. A strategy with an account of its own is listed
-          under{' '}
+          Money of its own inside one Sandbox: a Run's strategies each trade an account (or a Shared
+          Run one between them), and each source trades its own. Strategies started from Python
+          Strategies trade the main account. A strategy with an account of its own is listed under{' '}
           <Link to="/runs" className="font-medium text-primary hover:underline">
             Runs
           </Link>

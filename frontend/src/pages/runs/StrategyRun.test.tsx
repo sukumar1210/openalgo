@@ -161,39 +161,17 @@ describe('StrategyRun', () => {
     expect(within(panel).getByText('Opened')).toBeInTheDocument()
   })
 
-  it('without an account, says what opening one needs and offers it', async () => {
-    vi.mocked(getStrategyRun).mockResolvedValueOnce({
-      ...IDENTITY,
-      status: 'running',
-      account_state: 'none',
-      before_opening: {
-        stopped: false,
-        main_book_readable: true,
-        held: ['SBIN'],
-        resting: [],
-      },
-    })
+  it('without an account, points at a Run and offers no account to open', async () => {
+    vi.mocked(getStrategyRun).mockResolvedValueOnce({ ...IDENTITY, account_state: 'none' })
     renderAt('/runs/strategy/res1')
     expect(
-      await screen.findByText('Stop the strategy first: it is running.', {}, WAIT)
+      await screen.findByText(
+        /To trade this strategy with capital of its own, add it to a Run/,
+        {},
+        WAIT
+      )
     ).toBeInTheDocument()
-    expect(screen.getByText(/It still holds SBIN in the main book/)).toBeInTheDocument()
-    expect(screen.getByRole('checkbox', { name: 'Charge fills' })).toBeChecked()
-    expect(screen.getByLabelText('Name')).toHaveValue('res_1')
-    expect(screen.getByRole('button', { name: 'Open account' })).toBeDisabled()
-  })
-
-  it('never ticks a check it could not make', async () => {
-    vi.mocked(getStrategyRun).mockResolvedValueOnce({
-      ...IDENTITY,
-      account_state: 'none',
-      before_opening: { stopped: true, main_book_readable: false, held: [], resting: [] },
-    })
-    renderAt('/runs/strategy/res1')
-    expect(
-      await screen.findByText(/resting orders could not be checked/, {}, WAIT)
-    ).toBeInTheDocument()
-    const items = screen.getAllByRole('listitem')
-    expect(items.filter((li) => li.textContent?.startsWith('Done'))).toHaveLength(1) // stopped only
+    expect(screen.getByRole('link', { name: 'Add to a Run' })).toHaveAttribute('href', '/runs/new')
+    expect(screen.queryByRole('button', { name: 'Open account' })).not.toBeInTheDocument()
   })
 })

@@ -8,6 +8,29 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Runs: /runs lists every Run first, and strategy accounts are retired from the pages (fork)
+
+- **Changed: /runs opens on your Runs.** Each Run shows how it trades, its
+  status, its initial and current capital over every account it opened, net
+  today and in all, its open positions and the worst Health its launchers
+  report. Tick two to compare. The tabs are Runs, P&L calendar, Compare runs
+  and Accounts; an old link to `/runs/scenarios` opens `/runs`.
+- **Changed: a strategy's own Sandbox account can no longer be opened from the
+  pages.** The strategy's card at Python Strategies and its page under Runs
+  point at a Run instead, which is how a strategy gets capital of its own now.
+  Accounts opened before keep working: they still add money, take it out and
+  close, under **Strategy accounts** below the Runs while any exist.
+- **New: the Run page shows its initial and current capital**, and a Shared
+  direct Run splits today by strategy: each strategy's figures from the trades
+  carrying its name, and **Not attributed** for the rest of the account's
+  figure, with a note naming any strategy that ran but named none of the
+  trades.
+- **Fixed:** a stopped strategy, including a new upload (which is saved
+  stopped), is no longer flagged "No session today": nothing was going to
+  start it.
+- **Not yet refused:** the server still accepts a request to open a strategy
+  account; the next change refuses it.
+
 ### Runs: Direct Runs on the Run form and the Run page (fork)
 
 - **New: a Run can trade Direct, from the Run form.** It is the default for a
