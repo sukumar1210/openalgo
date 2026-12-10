@@ -59,7 +59,7 @@ jobs:
           # second raises it again by hand. Any shrink fails here: a broken filter, or
           # an upstream sync that drops a test the fork had changed. Change it in
           # the same commit that adds or removes fork tests, where a reviewer sees it.
-          MIN_FORK_TESTS: 37
+          MIN_FORK_TESTS: 38
         run: |
           base="$(git merge-base refs/remotes/upstream/main HEAD)"
           # Every test_*.py the fork added or changed, except test_gthread_*,
