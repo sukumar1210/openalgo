@@ -82,12 +82,12 @@ def _host_configs() -> dict[str, dict]:
     followed, and it trades its own Sandbox account, not the trader's.
     """
     import blueprints.python_strategy as host
-    from utils.strategy_mode import is_source_config
+    from utils.strategy_mode import is_run_entry
 
     return {
         sid: dict(config)
         for sid, config in host.snapshot_strategy_configs()
-        if not is_source_config(config)
+        if not is_run_entry(config)
     }
 
 

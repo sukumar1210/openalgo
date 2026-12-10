@@ -227,6 +227,109 @@ Scenarios, Compare scenarios and Accounts. Code:
 The Strategy Dashboard (`/strategy-dashboard`) stays: its per-strategy
 ledgers have no place on the P&L page, which links to it.
 
+## Direct Runs
+
+A Run's version has `execution`: `copy` (everything above, and every Run made
+before direct Runs) or `direct`. It is fixed for the Run's life: an edit that
+changes it is refused ("A Run cannot change between Direct and Copied. Create a
+new Run instead.").
+
+In a direct Run each member trades the Run's own Sandbox account itself, with
+that account's key: no source, no follow, no copy, no scaling. The Run still
+opens its accounts at its first open (one per member if Isolated, one for the
+Run if Shared), funded with its capital, and they are charged, margined, loss
+limited and squared off as any account is. The Run organises; the Sandbox
+executes.
+
+| Field | Direct Run |
+| --- | --- |
+| P&L policy | Keep results: stored as `own` (Isolated) or `pooled` (Shared); with one account per seat, both move no money at the open. |
+| Limit, sizing, capital dependent | Not used: stored as `capital`, `self` and 0. |
+| Allocation | Isolated: per member, what its account opens with. Shared: equal fixed shares adding up to the capital. |
+| Schedule | Per member, set on the Run. |
+| Settings (`ALGO_*`) | Per member, checked by the rules for strategy settings. |
+| Order name | The member's label, which is unique in the Run. |
+
+**Member host entries.** Each member is a host entry of kind `run_member`,
+`mbr_` plus a hash of the Run and the member's seat, the same across versions
+while the label stays. `blueprints/python_strategy.add_source` puts it in
+place: a pinned copy of the version (rewritten whenever its bytes differ), the
+member's schedule and settings, the account's token, and `run_day`, the ISO
+date its Run last let it in. It is handed the account's key, its value as
+`OPENALGO_STRATEGY_CAPITAL` and a state directory of its own. /python neither
+lists it nor acts on it.
+
+**One gate.** The host's key step refuses a member whose `run_day` is not
+today ("Its Run has not let this strategy in today. ..."), so no start path
+(the scheduled start, the market-hours enforcer, the restore pass, the pending
+pass) can start a member its Run has not let in.
+
+| Event | What happens |
+| --- | --- |
+| The open records today | The Run is read again (a Pause during the open wins). Each member is checked (the owner's API key, a launcher's release), put in place, cleared of a refused start's error and stamped; it starts at once if inside its window. A refused member, or one whose setting-up fails, is left unstamped with a `member_not_let_in` event. Entries of members no longer in the version are removed. |
+| The open runs again the same day | Nothing changes: a member stopped by hand, from Telegram or by its own exit stays stopped. |
+| Start on a paused Run | On a trading day before 15:40, the members are let in again. |
+| Pause, Kill switch, Stop | The status is saved first, then every stamp is cleared, then each process is stopped. Stop then removes the entries that stopped. A process that did not stop keeps its entry, gets a `member_did_not_stop` event and is named in the answer's `did_not_stop`. |
+| Pause on a paused Run, Stop on a stopped Run | The hold runs again, so a process that did not stop is asked again. |
+
+**Member schedules**, checked when the Run is saved (a field not sent is the
+library entry's):
+
+| Rule | Refusal (A is the label) |
+| --- | --- |
+| Start not `HH:MM` | "Give A a start time as HH:MM, for example 09:15." |
+| Start before 09:15 | "Start A at 09:15 or later. A Run's strategies trade from the session's open at 09:15, after the Run has opened for the day." |
+| No stop, not `HH:MM`, or after 15:30 | "Give A a stop time, 15:30 or earlier." |
+| Stop not after start | "Stop A after its start time." |
+| No days, or a Saturday or Sunday | "Pick at least one day from Monday to Friday for A." |
+
+09:15 because a scheduled start fires once a day, the host starts an entry let
+in late only inside the 09:15-15:30 session, and the 09:05 open may run five
+minutes late. A stop after the 15:15 square-off is allowed: the account is
+squared off whatever the member does.
+
+**Ledger names.** A launcher member (its version records an installed release)
+writes algo-trading's ledger and status file named by its `ALGO_PAPER_RUN`, its
+own value else the one in `.env`. That name must match `[A-Za-z0-9_-]{1,64}`
+and be unique among the launcher members of the owner's direct Runs that are
+not stopped (the version in force and any to come). Plain scripts are not
+compared and have no Health. Copied Runs' sources are not compared.
+
+**Member states**, on the Run page, the first that holds:
+
+| Condition | `state` | `state_message` |
+| --- | --- | --- |
+| Its process is running | `running` | "Running" |
+| No entry, or a stamp that is not today's | `not_let_in` | Today's refusal, else: the Run not started, paused or stopped; not a trading day; not opened yet (it opens at 09:05); or "Today's open did not finish setting this strategy up. Pause the Run, then Start it, to try again." |
+| The host recorded an error | `error` | "A stopped with an error. Its log on the server has the details. It is let in again at the next open." |
+| Started today, not running | `stopped` | "Ran today and has stopped. It is let in again at the next open." |
+| Otherwise | `waiting` | "Starts at 09:20." |
+
+A launcher member also has `runtime_status` (see "Runtime status"). Direct Runs
+have no backtests yet: each strategy can be backtested from Research.
+
+**Known gaps of direct Runs:**
+- An account is created in the Sandbox database and linked to its Run in the
+  research database: two databases, so no one transaction covers both. If the
+  app dies between the two commits, the account exists unlinked and the next
+  open opens another for that seat; the unlinked one holds its money and
+  trades nothing. A recovery pass that links or closes such an account at the
+  next open is future work.
+- Ledger names are compared among direct Runs' launcher members only. A
+  /python strategy or a copied Run's source that inherits the same
+  `ALGO_PAPER_RUN` from `.env` can share a ledger with a direct member: give
+  each runtime its own.
+- Every strategy process, a member's included, inherits the container's
+  environment, `API_KEY_PEPPER` among it, as every /python strategy always has.
+- The market calendar decides trading days. A year with no holiday rows reads
+  every weekday as a trading day, so the 09:05 open logs a warning when the
+  current year, or from December the next, has none.
+- An account whose balance cannot be read at the open puts that day's open off
+  with a `not_opened` event, rather than recording an allocation it does not
+  hold.
+`GET /runs/api/form-options` gives the Run form the setting names and which
+strategies are launchers.
+
 ## Runtime status
 
 An algo-trading runtime reports its own health in a small file, and OpenAlgo

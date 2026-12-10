@@ -34,14 +34,19 @@ modelled; other exchanges come later.
 from __future__ import annotations
 
 import hashlib
+import math
+import os
+import re
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from enum import Enum
 from itertools import groupby
 
 import pytz
 
 from database import research_db as rdb
 from portfolio import run_capital as rc
+from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -63,6 +68,46 @@ CLOSE_TIME = (15, 40)
 
 class RunError(ValueError):
     """A Run request refused, said so a trader can fix it."""
+
+
+#: How a Run's members trade. copy: each configuration runs once as a source
+#: and its fills are copied into the members' accounts, scaled. direct: each
+#: member runs as a host entry of its own and trades the Run's account itself,
+#: with that account's key (docs/design/63-runs/README.md, "Direct Runs").
+COPY, DIRECT = "copy", "direct"
+EXECUTIONS = (COPY, DIRECT)
+
+
+class DayOpen(Enum):
+    """What one call of open_day did with the day."""
+
+    NONE = "none"  # nothing: the Run is not active, or the day is not a trading day
+    RECORDED = "recorded"  # this call recorded the day's rows
+    ALREADY = "already"  # the rows were recorded earlier: a repeat call (catch-up, resume)
+
+
+#: A direct member trades from the session's open: a scheduled start fires once
+#: a day, the host starts an entry let in late only inside the 09:15-15:30
+#: session, and the 09:05 open may run five minutes late (its misfire grace).
+MEMBER_START_FLOOR = "09:15"
+#: The session's close. A stop after the 15:15 square-off leaves a runtime the
+#: minutes it needs to record its exits.
+MEMBER_STOP_CEILING = "15:30"
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri")
+HHMM = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
+#: The setting that names an algo-trading runtime's ledger and its status file.
+LEDGER_SETTING = "ALGO_PAPER_RUN"
+#: The ledger names the status reader accepts (services/run_status.NAME).
+LEDGER_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+#: More than any Sandbox Run could hold: 10,000 crore. A value past it is a typo or worse.
+MAX_CAPITAL = 1e11
+MEMBER_ID_PREFIX = "mbr_"
+
+#: One holder at a time per Run for letting its members in and holding them:
+#: a Pause, Kill switch or Stop waits for an open that is letting members in,
+#: and the other way round. Reentrant, so an action taken from inside the open
+#: on the same thread goes through instead of waiting on itself.
+_member_locks = KeyedLocks(reentrant=True, name="run-members")
 
 
 # --------------------------------------------------------------------------- #
@@ -167,10 +212,146 @@ def _members(version) -> list:
 # --------------------------------------------------------------------------- #
 
 
-def _definition(owner: str, name: str, capital, mode, policy, limit, members, loss_limit_pct):
-    """Check a Run's definition and freeze each member's configuration."""
+def _member_schedule(label: str, asked, config: dict) -> dict:
+    """A direct member's own schedule, checked: a field not given is the library entry's."""
+    if asked is None:
+        asked = {}
+    if not isinstance(asked, dict):
+        raise RunError(f"Give {label} a schedule: a start, a stop and its days.")
+    start = asked.get("start", config.get("schedule_start"))
+    stop = asked.get("stop", config.get("schedule_stop"))
+    days = asked.get("days", config.get("schedule_days"))
+    if not isinstance(start, str) or not HHMM.fullmatch(start):
+        raise RunError(f"Give {label} a start time as HH:MM, for example 09:15.")
+    if start < MEMBER_START_FLOOR:
+        raise RunError(
+            f"Start {label} at 09:15 or later. A Run's strategies trade from the session's "
+            "open at 09:15, after the Run has opened for the day."
+        )
+    if not isinstance(stop, str) or not HHMM.fullmatch(stop) or stop > MEMBER_STOP_CEILING:
+        raise RunError(f"Give {label} a stop time, 15:30 or earlier.")
+    if stop <= start:
+        raise RunError(f"Stop {label} after its start time.")
+    if not isinstance(days, (list, tuple)) or not all(isinstance(d, str) for d in days):
+        raise RunError(f"Pick at least one day from Monday to Friday for {label}.")
+    chosen = {d.lower()[:3] for d in days}
+    if not chosen or not chosen <= set(WEEKDAYS):
+        raise RunError(f"Pick at least one day from Monday to Friday for {label}.")
+    return {"start": start, "stop": stop, "days": [d for d in WEEKDAYS if d in chosen]}
+
+
+def _member_env(label: str, asked) -> dict:
+    """A direct member's settings, checked by the rules every strategy setting is."""
+    from blueprints.python_strategy import _setting_refusal
+
+    if asked is None:
+        return {}
+    if not isinstance(asked, dict):
+        raise RunError(f"{label}: its settings could not be read. Set them again.")
+    for setting, value in asked.items():
+        refusal = _setting_refusal(setting, value)
+        if refusal:
+            raise RunError(f"{label}: {refusal}")
+    ledger = asked.get(LEDGER_SETTING)
+    if ledger is not None and not LEDGER_NAME.fullmatch(ledger):
+        raise RunError(
+            f"{label}: {LEDGER_SETTING} may use only letters, digits, _ and -, up to 64 characters."
+        )
+    return dict(asked)
+
+
+def _ledger(settings: dict) -> str | None:
+    """The ledger a launcher member writes: its own ALGO_PAPER_RUN, else the one in .env.
+
+    None for a plain script, which never reads it.
+    """
+    if not settings.get("launcher"):
+        return None
+    return (settings.get("env") or {}).get(LEDGER_SETTING) or os.environ.get(LEDGER_SETTING)
+
+
+def _ledger_refusal(owner: str, run_id, frozen: list[dict]) -> str | None:
+    """Two launcher members on one ledger: within this Run, or with a direct Run not stopped."""
+    mine: dict[str, str] = {}
+    for member in frozen:
+        ledger = _ledger(member["settings"])
+        if ledger is None:
+            continue
+        if not LEDGER_NAME.fullmatch(ledger):
+            return (
+                f"{member['label']}: {LEDGER_SETTING} may use only letters, digits, _ and -, "
+                "up to 64 characters."
+            )
+        if ledger in mine:
+            return (
+                f"{member['label']} would write to the ledger {ledger}, which {mine[ledger]} in "
+                f"this Run already writes to. Give this one a different {LEDGER_SETTING}."
+            )
+        mine[ledger] = member["label"]
+    if not mine:
+        return None
+    today = _today().isoformat()
+    others = (
+        _session()
+        .query(rdb.StrategyRun)
+        .filter(rdb.StrategyRun.owner == owner, rdb.StrategyRun.status != "stopped")
+    )
+    for other in others:
+        if other.id == run_id:
+            continue
+        in_force = version_in_force(other.id, _today())
+        # The version trading now and any still to come; an older one writes nothing.
+        live = [v for v in _versions(other.id) if v is in_force or v.effective_from > today]
+        for version in live:
+            if version.execution != DIRECT:
+                continue
+            for m in _members(version):
+                ledger = _ledger(m.settings or {})
+                if ledger in mine:
+                    return (
+                        f"{mine[ledger]} would write to the ledger {ledger}, which {m.label} in "
+                        f"the Run {other.name} already writes to. Give this one a different "
+                        f"{LEDGER_SETTING}."
+                    )
+    return None
+
+
+def _equal_shares(capital: float, count: int) -> list[float]:
+    """A Shared direct Run's fixed shares: equal to the paisa, adding up to its capital exactly."""
+    whole = Decimal(str(capital)).quantize(Decimal("0.01"))
+    share = (whole / count).quantize(Decimal("0.01"), rounding="ROUND_DOWN")
+    return [float(share)] * (count - 1) + [float(whole - share * (count - 1))]
+
+
+def _definition(
+    owner: str,
+    name: str,
+    capital,
+    mode,
+    policy,
+    limit,
+    members,
+    loss_limit_pct,
+    execution=COPY,
+    run_id=None,
+):
+    """Check a Run's definition and freeze each member's configuration.
+
+    Returns the name, capital, loss limit, members, P&L policy and limit as they
+    are stored. A direct Run keeps its results and has no limit, sizing or copy settings:
+    whatever the request sent for them is replaced before they are checked
+    (docs/design/63-runs/README.md, "Direct Runs").
+    """
     from services.research_hosted_service import _host_configs, _latest_version, follow
     from services.symbol_list_service import get_list
+
+    execution = execution or COPY
+    if execution not in EXECUTIONS:
+        raise RunError("Choose Direct or Copied.")
+    direct = execution == DIRECT
+    if direct:
+        policy = "own" if mode == "isolated" else "pooled"
+        limit = "capital"
 
     name = (name or "").strip()
     if not name or len(name) > 60:
@@ -179,8 +360,10 @@ def _definition(owner: str, name: str, capital, mode, policy, limit, members, lo
         capital = float(capital)
     except (TypeError, ValueError):
         capital = 0.0
-    if capital <= 0:
-        raise RunError("Give the Run some capital.")
+    if not math.isfinite(capital) or capital <= 0:
+        raise RunError("Give the Run some capital, as an amount in rupees.")
+    if capital > MAX_CAPITAL:
+        raise RunError("Give the Run a capital of at most 10,000 crore.")
     if mode not in MODES:
         raise RunError("Choose Isolated or Shared.")
     if policy not in rc.POLICIES:
@@ -193,34 +376,55 @@ def _definition(owner: str, name: str, capital, mode, policy, limit, members, lo
     if limit not in rc.LIMITS:
         raise RunError("Choose how the members' exposure limit is set.")
     if loss_limit_pct is not None:
-        loss_limit_pct = float(loss_limit_pct)
+        try:
+            loss_limit_pct = float(loss_limit_pct)
+        except (TypeError, ValueError):
+            loss_limit_pct = 0.0
         if not 0 < loss_limit_pct <= 100:
             raise RunError("A daily loss limit is a percentage between 0 and 100.")
     if not members:
         raise RunError("Add at least one strategy to the Run.")
 
     hosted = _host_configs()
-    frozen, seats = [], set()
+    frozen, seats, labels = [], set(), set()
     session = _session()
-    for raw in members:
+    shares = _equal_shares(capital, len(members)) if direct and mode == "shared" else None
+    for index, raw in enumerate(members):
+        if direct:
+            raw = {**raw, "sizing": "self", "capital_dependent": False}
+            if shares is not None:
+                raw.update(allocation_kind="fixed", allocation_value=shares[index])
         script_id = raw.get("script_id")
         config = hosted.get(script_id)
         if config is None:
             raise RunError("A strategy in this Run no longer exists at Python Strategies.")
         label = (raw.get("label") or config.get("name") or script_id).strip()[:60]
         seat = _seat(script_id, label)
+        if direct and label in labels:
+            raise RunError(f"Two strategies in this Run are named {label}. Give each its own name.")
         if seat in seats:
             raise RunError(f"{label} is in the Run twice. Give the second one another label.")
         seats.add(seat)
+        labels.add(label)
         exchange = (config.get("exchange") or "NSE").upper()
         if exchange not in EXCHANGES:
             raise RunError(f"{label} trades {exchange}. Runs take NSE and BSE strategies for now.")
-        if not config.get("schedule_start"):
+        if direct:
+            schedule = _member_schedule(label, raw.get("schedule"), config)
+        elif not config.get("schedule_start"):
             raise RunError(f"Give {label} a schedule on its Schedule tab first.")
+        else:
+            schedule = {
+                "start": config["schedule_start"],
+                "stop": config.get("schedule_stop"),
+                "days": [d.lower()[:3] for d in config.get("schedule_days") or []],
+            }
         kind = raw.get("allocation_kind")
         try:
             value = float(raw.get("allocation_value"))
         except (TypeError, ValueError):
+            value = 0.0
+        if not math.isfinite(value) or value > MAX_CAPITAL:
             value = 0.0
         if kind not in ("fixed", "percent") or value <= 0:
             raise RunError(f"Give {label} an allocation: an amount, or a share of the Run.")
@@ -234,16 +438,15 @@ def _definition(owner: str, name: str, capital, mode, policy, limit, members, lo
         chosen = get_list(config.get("symbol_list"))
         settings = {
             "exchange": exchange,
-            "schedule": {
-                "start": config["schedule_start"],
-                "stop": config.get("schedule_stop"),
-                "days": [d.lower()[:3] for d in config.get("schedule_days") or []],
-            },
+            "schedule": schedule,
             "symbols": list(chosen["symbols"]) if chosen else [],
             "script_name": config.get("name") or script_id,
             "file_name": version.dist_name,
             "code_hash": version.code_hash,
         }
+        if direct:
+            settings["env"] = _member_env(label, raw.get("env"))
+            settings["launcher"] = bool(version.dist_version)
         allocated = rc.allocation(capital, kind, value)
         dependent = bool(raw.get("capital_dependent"))
         fingerprint = rc.fingerprint(
@@ -268,13 +471,19 @@ def _definition(owner: str, name: str, capital, mode, policy, limit, members, lo
                 "capital_dependent": int(dependent),
                 "settings": settings,
                 "fingerprint": fingerprint,
-                "order_name": f"{name} / {label}"[:100],
+                "order_name": label if direct else f"{name} / {label}"[:100],
             }
         )
-    return name, capital, loss_limit_pct, frozen
+    if direct:
+        refusal = _ledger_refusal(owner, run_id, frozen)
+        if refusal:
+            raise RunError(refusal)
+    return name, capital, loss_limit_pct, frozen, policy, limit
 
 
-def _add_version(run, effective_from: date, capital, mode, policy, limit, loss_limit_pct, members):
+def _add_version(
+    run, effective_from: date, capital, mode, policy, limit, loss_limit_pct, members, execution
+):
     number = len(_versions(run.id)) + 1
     version = rdb.StrategyRunVersion(
         run_id=run.id,
@@ -285,6 +494,7 @@ def _add_version(run, effective_from: date, capital, mode, policy, limit, loss_l
         policy=policy,
         limit=limit,
         loss_limit_pct=loss_limit_pct,
+        execution=execution,
     )
     session = _session()
     session.add(version)
@@ -294,15 +504,18 @@ def _add_version(run, effective_from: date, capital, mode, policy, limit, loss_l
     return version
 
 
-def create(owner, name, *, capital, mode, policy, limit, members, loss_limit_pct=None) -> dict:
-    """Define a Run. It trades once started."""
+def create(
+    owner, name, *, capital, mode, policy, limit, members, loss_limit_pct=None, execution=None
+) -> dict:
+    """Define a Run. It trades once started. Copied unless ``execution`` says direct."""
     from sandbox.accounts import enabled
 
     if not enabled():
         raise RunError("Runs need Sandbox accounts. Set SANDBOX_ACCOUNTS_ENABLED to true.")
     session = _session()
-    name, capital, loss_limit_pct, frozen = _definition(
-        owner, name, capital, mode, policy, limit, members, loss_limit_pct
+    execution = execution or COPY
+    name, capital, loss_limit_pct, frozen, policy, limit = _definition(
+        owner, name, capital, mode, policy, limit, members, loss_limit_pct, execution
     )
     if session.query(rdb.StrategyRun).filter_by(owner=owner, name=name).first():
         raise RunError(f"A Run named {name} already exists.")
@@ -310,7 +523,7 @@ def create(owner, name, *, capital, mode, policy, limit, members, loss_limit_pct
         run = rdb.StrategyRun(owner=owner, name=name, status="draft")
         session.add(run)
         session.flush()
-        _add_version(run, _today(), capital, mode, policy, limit, loss_limit_pct, frozen)
+        _add_version(run, _today(), capital, mode, policy, limit, loss_limit_pct, frozen, execution)
         _event(run.id, "created")
         session.commit()
     except Exception:
@@ -319,7 +532,9 @@ def create(owner, name, *, capital, mode, policy, limit, members, loss_limit_pct
     return get(run.id, owner)
 
 
-def edit(run_id, owner, *, capital, mode, policy, limit, members, loss_limit_pct=None) -> dict:
+def edit(
+    run_id, owner, *, capital, mode, policy, limit, members, loss_limit_pct=None, execution=None
+) -> dict:
     """Change a Run. A draft changes at once; a trading Run from its next trading day."""
     session = _session()
     run = _run(run_id, owner)
@@ -328,8 +543,11 @@ def edit(run_id, owner, *, capital, mode, policy, limit, members, loss_limit_pct
     current = version_in_force(run.id, _today()) or _versions(run.id)[-1]
     if mode != current.mode:
         raise RunError("A Run cannot change between Isolated and Shared. Start a new Run.")
-    _name, capital, loss_limit_pct, frozen = _definition(
-        owner, run.name, capital, mode, policy, limit, members, loss_limit_pct
+    execution = execution or current.execution
+    if execution != current.execution:
+        raise RunError("A Run cannot change between Direct and Copied. Create a new Run instead.")
+    _name, capital, loss_limit_pct, frozen, policy, limit = _definition(
+        owner, run.name, capital, mode, policy, limit, members, loss_limit_pct, execution, run.id
     )
     effective = _today() if run.status == "draft" else _next_trading_day(_today())
     try:
@@ -343,7 +561,9 @@ def edit(run_id, owner, *, capital, mode, policy, limit, members, loss_limit_pct
                 session.query(rdb.StrategyRunMember).filter_by(version_id=pending.id).delete()
                 session.delete(pending)
         session.flush()
-        _add_version(run, effective, capital, mode, policy, limit, loss_limit_pct, frozen)
+        _add_version(
+            run, effective, capital, mode, policy, limit, loss_limit_pct, frozen, execution
+        )
         _event(run.id, "edited", effective_from=effective.isoformat())
         session.commit()
     except Exception:
@@ -392,27 +612,42 @@ def _new_reference(member, allocated) -> float:
     return max(REFERENCE_FLOOR, float(allocated))
 
 
+def _release_refusal(member) -> str | None:
+    """Why a member pinned to a launcher cannot run today: another release is installed.
+
+    A launcher runs whichever algo-trading release is installed; the Run froze
+    the one it was defined on. Copied and direct Runs refuse alike.
+    """
+    from research.script_replay import launcher_release
+    from services.research_hosted_service import version_copy
+
+    script = _session().get(rdb.ResearchStrategyVersion, member.strategy_version_id)
+    if script is None or not script.dist_version:
+        return None
+    settings = member.settings
+    installed = launcher_release(version_copy(settings["code_hash"], settings["file_name"]))
+    if installed == script.dist_version:
+        return None
+    return (
+        f"{member.label} was added to this Run on {script.dist_version}, and {installed} "
+        "is installed now. Edit the Run and save it to take the installed release; it "
+        "trades from the next trading day."
+    )
+
+
 def _ensure_source(run, member, allocated: Decimal) -> rdb.StrategyRunSource:
     """The source trading this member's configuration, started if it was not."""
     import blueprints.python_strategy as host
     from database.auth_db import get_api_key_for_tradingview
-    from research.script_replay import launcher_release
     from sandbox import accounts
     from services.research_hosted_service import version_copy
 
     session = _session()
     source = session.query(rdb.StrategyRunSource).filter_by(fingerprint=member.fingerprint).first()
     settings = member.settings
-    # A launcher runs whichever release is installed; the Run froze the one it was defined on.
-    script = session.get(rdb.ResearchStrategyVersion, member.strategy_version_id)
-    if script is not None and script.dist_version:
-        installed = launcher_release(version_copy(settings["code_hash"], settings["file_name"]))
-        if installed != script.dist_version:
-            raise RunError(
-                f"{member.label} was added to this Run on {script.dist_version}, and {installed} "
-                "is installed now. Edit the Run and save it to take the installed release; it "
-                "trades from the next trading day."
-            )
+    refusal = _release_refusal(member)
+    if refusal:
+        raise RunError(refusal)
     if source is None:
         if not get_api_key_for_tradingview(run.owner):
             raise RunError("Generate an API key first: a Run's strategies trade with it.")
@@ -497,19 +732,21 @@ def _days(run_id: int, day: date) -> list:
     )
 
 
-def open_day(run_id: int, day: date) -> None:
+def open_day(run_id: int, day: date) -> DayOpen:
     """Set every seat's capital for ``day`` and point its follows at today's scale.
 
     Idempotent: the decision is recorded once, as the day's rows, and each
-    transfer carries a reference, so running it again repeats nothing.
+    transfer carries a reference, so running it again repeats nothing. A direct
+    Run has no follows: the call that records the day lets its members in.
     """
     from sandbox import accounts
 
     session = _session()
     run = session.get(rdb.StrategyRun, run_id)
     if run is None or run.status != "active" or not _is_trading_day(day):
-        return
+        return DayOpen.NONE
     version = version_in_force(run.id, day)
+    direct = version.execution == DIRECT
     members = _members(version)
     seats = _seats(version, members)
     allocated = {
@@ -520,13 +757,22 @@ def open_day(run_id: int, day: date) -> None:
         for seat, group in seats.items()
     }
     rows = {row.seat: row for row in _days(run.id, day)}
+    recorded = not rows
     if not rows:
         closing = {}
         for seat in seats:
             held = _account(run, seat)
-            value = accounts.equity(held.principal) if held else None
-            if value is not None:
-                closing[seat] = value
+            if held is None:
+                continue  # a new seat: it opens with its allocation
+            value = accounts.equity(held.principal)
+            if value is None:
+                # Unreadable is not a value: recording the allocation instead
+                # would hand the account a capital it does not hold.
+                raise RunError(
+                    "A Sandbox account of this Run could not be read, so today's open was put "
+                    "off. It is tried again when OpenAlgo next starts, or press Pause and Start."
+                )
+            closing[seat] = value
         opened = rc.day_open(version.policy, allocated, closing)
         for seat, (capital, transfer) in opened.items():
             rows[seat] = rdb.StrategyRunDay(
@@ -567,13 +813,142 @@ def open_day(run_id: int, day: date) -> None:
             if version.loss_limit_pct
             else None,
         )
+        if direct:
+            continue
         for member in group:
             share = rc.allocation(version.capital, member.allocation_kind, member.allocation_value)
             capital = Decimal(str(row.opening_capital)) * share / allocated[seat]
             source = _ensure_source(run, member, share)
             _follow_member(run, version, member, source, principal, capital, row.limit_amount)
             keep.add((principal, member.order_name))
-    _stop_following(run, keep)
+    if direct:
+        if recorded:
+            _enter_members(run, version, day)
+    else:
+        _stop_following(run, keep)
+    return DayOpen.RECORDED if recorded else DayOpen.ALREADY
+
+
+def _member_host_id(run, member) -> str:
+    """A direct member's host entry: one per Run and seat, the same across versions."""
+    return MEMBER_ID_PREFIX + hashlib.sha256(f"{run.id}:{member.seat}".encode()).hexdigest()[:16]
+
+
+def _member_refusal(run, member) -> str | None:
+    """Why a direct member cannot be let in today, or None."""
+    from database.auth_db import get_api_key_for_tradingview
+
+    if not get_api_key_for_tradingview(run.owner):
+        return "Generate an API key first: a Run's strategies trade with it."
+    return _release_refusal(member)
+
+
+def _enter_members(run, version, day: date) -> None:
+    """Let a direct Run's members in for ``day``: each one's entry in place and stamped.
+
+    Under the Run's member lock, so a Pause, Kill switch or Stop cannot slip in
+    between. The Run is read again before each member, so one that came in on
+    the same thread stops the rest, and once more after the last: if the Run is
+    no longer active, every member let in is held again. A member refused, or
+    one whose setting-up fails, is not stamped, and an event says why; the
+    others are let in.
+    """
+    import blueprints.python_strategy as host
+    from sandbox import accounts
+    from services.research_hosted_service import version_copy
+    from utils.strategy_mode import RUN_MEMBER_KIND
+
+    session = _session()
+    with _member_locks.hold(run.id):
+        members = _members(version)
+        for member in members:
+            session.refresh(run)
+            if run.status != "active":
+                break
+            host_id = _member_host_id(run, member)
+            try:
+                refusal = _member_refusal(run, member)
+                if refusal is None:
+                    settings = member.settings
+                    held = _account(run, SHARED_SEAT if version.mode == "shared" else member.seat)
+                    host.add_source(
+                        host_id,
+                        name=member.label,
+                        script_file=version_copy(settings["code_hash"], settings["file_name"]),
+                        owner=run.owner,
+                        exchange=settings["exchange"],
+                        schedule=settings["schedule"],
+                        symbols=settings["symbols"],
+                        account_token=held.principal.rsplit(accounts.SEPARATOR, 1)[1],
+                        kind=RUN_MEMBER_KIND,
+                        env=settings.get("env") or {},
+                        run_day=day.isoformat(),
+                        run_id=run.id,
+                        seat=member.seat,
+                    )
+                    continue
+            except Exception:
+                logger.exception("Run %s: %s could not be set up for %s", run.id, member.label, day)
+                refusal = (
+                    f"Today's open could not set up {member.label}. Pause the Run, then Start it, "
+                    "to try again."
+                )
+            host.clear_run_day(host_id)
+            _event(
+                run.id,
+                "member_not_let_in",
+                day=day.isoformat(),
+                seat=member.seat,
+                label=member.label,
+                reason=refusal,
+            )
+            session.commit()
+        session.refresh(run)
+        if run.status != "active":
+            # Held while it was letting them in: hold every one again, and name
+            # any that will not stop, as the action that held them would.
+            _hold(run, "stop" if run.status == "stopped" else "pause")
+            return
+        seats = {member.seat for member in members}
+        for host_id, config in host.run_member_entries(run.id):
+            if config.get("seat") in seats or host.remove_source(host_id):
+                continue
+            # Dropped by an edit, and its process would not stop: it keeps its
+            # entry, unstamped and unscheduled, and the next open tries again.
+            _event(run.id, "member_did_not_stop", label=config.get("name"), action="edit")
+            session.commit()
+
+
+def _stop_members(run) -> tuple[list[str], list[str]]:
+    """Hold a direct Run's members: every stamp cleared first, then each process stopped.
+
+    Returns the host ids that stopped and the labels that did not. A stop that
+    fails because nothing was running is not a process that did not stop; one
+    the host still sees as alive, or still stopping, is, and is asked again.
+    """
+    import blueprints.python_strategy as host
+
+    entries = host.run_member_entries(run.id)
+    for host_id, _config in entries:
+        host.clear_run_day(host_id)
+    stopped, alive = [], []
+    for host_id, config in entries:
+        ok, _message = host.stop_strategy_process(host_id)
+        if not ok and host._strategy_may_still_be_running(host_id):
+            alive.append(config.get("name") or host_id)
+        else:
+            stopped.append(host_id)
+    return stopped, alive
+
+
+def _hold(run, action: str) -> tuple[list[str], list[str]]:
+    """Stop a direct Run's members after its status is saved; name the ones that did not stop."""
+    stopped, alive = _stop_members(run)
+    for label in alive:
+        _event(run.id, "member_did_not_stop", label=label, action=action)
+    if alive:
+        _session().commit()
+    return stopped, alive
 
 
 def _book(principal: str, day: date, opening: float) -> dict | None:
@@ -626,7 +1001,7 @@ def _needed_fingerprints(day: date) -> set[str]:
     needed = set()
     for run in _session().query(rdb.StrategyRun).filter_by(status="active"):
         version = version_in_force(run.id, day)
-        if version is not None:
+        if version is not None and version.execution != DIRECT:  # direct Runs have no sources
             needed |= {m.fingerprint for m in _members(version)}
     return needed
 
@@ -639,15 +1014,49 @@ def retire_sources(day: date) -> None:
     session = _session()
     for source in session.query(rdb.StrategyRunSource).filter_by(status="active"):
         if source.fingerprint not in needed:
-            host.remove_source(source.host_id)
+            if not host.remove_source(source.host_id):
+                # Kept, unscheduled, and retired again by the next pass.
+                logger.warning("Run source %s did not stop when retired; kept", source.name)
+                continue
             source.status = "stopped"
             logger.info("Run source %s retired: no Run trades it from %s", source.name, day)
     session.commit()
 
 
+#: The day the calendar warning was last given: once a day per process, not per open.
+_calendar_warned: dict[str, date] = {}
+
+
+def _calendar_warning(day: date) -> None:
+    """Say loudly when the market calendar has no holidays for this year, or from December the next.
+
+    A year with no holiday rows reads every weekday as a trading day, so Runs
+    would open, and their strategies trade, on exchange holidays. Said once a
+    day: the open runs at 09:05 and again on every catch-up.
+    """
+    from database.market_calendar_db import get_holidays_by_year
+
+    if _calendar_warned.get("day") == day:
+        return
+    _calendar_warned["day"] = day
+    years = [day.year] + ([day.year + 1] if day.month == 12 else [])
+    try:
+        missing = [year for year in years if not get_holidays_by_year(year)]
+    except Exception:
+        logger.exception("Runs: the market calendar could not be read")
+        return
+    for year in missing:
+        logger.warning(
+            "Runs: the market calendar has no holidays for %s. Every weekday of it reads as a "
+            "trading day, so Runs would open on exchange holidays. Update the holiday calendar.",
+            year,
+        )
+
+
 def open_days(now: datetime | None = None) -> None:
     """Open today's day for every active Run (the 09:05 job, and at start-up)."""
     day = (now or datetime.now(IST)).date()
+    _calendar_warning(day)
     for run in _session().query(rdb.StrategyRun).filter_by(status="active").all():
         try:
             open_day(run.id, day)
@@ -721,24 +1130,52 @@ def start(run_id: int, owner: str) -> dict:
         raise RunError("Runs need Sandbox accounts. Set SANDBOX_ACCOUNTS_ENABLED to true.")
     session = _session()
     run = _run(run_id, owner)
-    if run.status == "active":
-        return get(run.id, owner)
-    if run.status == "stopped":
-        raise RunError("This Run has stopped. Start a new one instead.")
-    run.status = "active"
-    _event(run.id, "started")
-    session.commit()
-    ensure_running()
-    now = datetime.now(IST)
-    if (now.hour, now.minute) < CLOSE_TIME:
-        open_day(run.id, now.date())
+    # Under the Run's member lock and read again inside it: a Stop or Kill switch
+    # that lands while this Start is under way must not be undone by a status
+    # this Start read before it.
+    with _member_locks.hold(run.id):
+        session.refresh(run)
+        if run.status == "active":
+            return get(run.id, owner)
+        if run.status == "stopped":
+            raise RunError("This Run has stopped. Start a new one instead.")
+        run.status = "active"
+        _event(run.id, "started")
+        session.commit()
+        ensure_running()
+        now = datetime.now(IST)
+        if (now.hour, now.minute) < CLOSE_TIME:
+            opened = open_day(run.id, now.date())
+            version = version_in_force(run.id, now.date())
+            # Resumed after a Pause: the day was recorded earlier, so this lets the members in.
+            if opened is DayOpen.ALREADY and version is not None and version.execution == DIRECT:
+                _enter_members(run, version, now.date())
     return get(run.id, owner)
 
 
+def _is_direct(run) -> bool:
+    version = version_in_force(run.id, _today()) or _versions(run.id)[-1]
+    return version.execution == DIRECT
+
+
 def pause(run_id: int, owner: str) -> dict:
-    """Stop copying into the Run's accounts. What they hold stays until the square-off."""
+    """Stop copying into the Run's accounts. What they hold stays until the square-off.
+
+    A direct Run is saved as paused first, then its members are held. Pausing a
+    paused direct Run holds them again: it is how a process that did not stop is
+    asked again.
+    """
     session = _session()
     run = _run(run_id, owner)
+    if _is_direct(run) and run.status in ("active", "paused"):
+        with _member_locks.hold(run.id):
+            session.refresh(run)
+            if run.status == "active":
+                run.status = "paused"
+                _event(run.id, "paused")
+                session.commit()
+            _stopped, alive = _hold(run, "pause")
+        return {**get(run.id, owner), "did_not_stop": alive}
     if run.status != "active":
         raise RunError("Only a trading Run can be paused.")
     _stop_following(run)
@@ -753,20 +1190,48 @@ def kill(run_id: int, owner: str) -> dict:
     from sandbox.squareoff_manager import SquareOffManager
 
     run = _run(run_id, owner)
-    if run.status == "active":
+    alive = None
+    if _is_direct(run):
+        with _member_locks.hold(run.id):
+            _session().refresh(run)
+            if run.status == "active":
+                run.status = "paused"
+                _event(run.id, "paused")
+                _session().commit()
+            _stopped, alive = _hold(run, "kill")
+    elif run.status == "active":
         pause(run_id, owner)
     manager = SquareOffManager()
     for held in _session().query(rdb.StrategyRunAccount).filter_by(run_id=run.id):
         manager._flatten_mis(held.principal)
     _event(run.id, "killed")
     _session().commit()
-    return get(run.id, owner)
+    answer = get(run.id, owner)
+    return answer if alive is None else {**answer, "did_not_stop": alive}
 
 
 def stop(run_id: int, owner: str) -> dict:
-    """End a Run for good. Its accounts keep their history; nothing new is copied."""
+    """End a Run for good. Its accounts keep their history; nothing new is copied.
+
+    A direct Run is saved as stopped first, then its members are held and the
+    entries whose process stopped are removed. One that did not stop keeps its
+    entry, so stopping the stopped Run again asks it again.
+    """
+    import blueprints.python_strategy as host
+
     session = _session()
     run = _run(run_id, owner)
+    if _is_direct(run) and run.status != "draft":
+        with _member_locks.hold(run.id):
+            session.refresh(run)
+            if run.status != "stopped":
+                run.status = "stopped"
+                _event(run.id, "stopped")
+                session.commit()
+            stopped, alive = _hold(run, "stop")
+            for host_id in stopped:
+                host.remove_source(host_id)
+        return {**get(run.id, owner), "did_not_stop": alive}
     if run.status == "stopped":
         return get(run.id, owner)
     _stop_following(run)
@@ -805,6 +1270,7 @@ def _version_dict(version) -> dict:
         "policy": version.policy,
         "limit": version.limit,
         "loss_limit_pct": version.loss_limit_pct,
+        "execution": version.execution,
         "members": [
             {
                 "id": m.id,
@@ -857,11 +1323,15 @@ def get(run_id: int, owner: str, detail: bool = False) -> dict:
         .filter_by(run_id=run.id)
         .order_by(rdb.StrategyRunDay.trade_date, rdb.StrategyRunDay.seat)
     ]
+    version = _version_dict(current)
+    if current.execution == DIRECT:
+        states = _member_states(run, current)
+        version["members"] = [{**m, **states[m["seat"]]} for m in version["members"]]
     return {
         "id": run.id,
         "name": run.name,
         "status": run.status,
-        "version": _version_dict(current),
+        "version": version,
         "upcoming": _version_dict(upcoming[-1]) if upcoming else None,
         "accounts": {
             a.seat: a.principal
@@ -872,13 +1342,119 @@ def get(run_id: int, owner: str, detail: bool = False) -> dict:
         **(
             {
                 "copies": _copies(run, today),
-                "sources": _sources({m.fingerprint for m in _members(current)}),
+                "sources": []
+                if current.execution == DIRECT
+                else _sources({m.fingerprint for m in _members(current)}),
                 "events": _events(run),
             }
             if detail
             else {}
         ),
     }
+
+
+def form_options(owner: str) -> dict:
+    """What the Run form offers a direct member: the settings it may be given, and the launchers.
+
+    A launcher is prefilled its ledger name (ALGO_PAPER_RUN); a plain script
+    never reads one. The setting names come from the host, so the form never
+    keeps a list of its own.
+    """
+    from pathlib import Path
+
+    from blueprints.python_strategy import STRATEGY_SETTING_NAMES
+    from research.script_replay import launcher_release
+    from services.research_hosted_service import _host_configs
+
+    launchers = []
+    for script_id, config in _host_configs().items():
+        if config.get("user_id") not in (owner, None) or not config.get("file_path"):
+            continue
+        try:
+            if launcher_release(Path(config["file_path"])):
+                launchers.append(script_id)
+        except Exception:  # an unreadable file is not a launcher, and the form still opens
+            logger.exception("Runs: could not tell whether %s is a launcher", script_id)
+    return {"setting_names": sorted(STRATEGY_SETTING_NAMES), "launchers": sorted(launchers)}
+
+
+def _not_let_in(run, day: str, opened: bool, refused: str | None) -> str:
+    """Why a direct member is not let in today, the cause a trader can act on first."""
+    if refused:
+        return refused
+    if run.status == "draft":
+        return "The Run has not been started yet."
+    if run.status == "paused":
+        return "The Run is paused. Press Start to let it in."
+    if run.status == "stopped":
+        return "The Run is stopped."
+    if not _is_trading_day(date.fromisoformat(day)):
+        return "Today is not a trading day."
+    if not opened:
+        return "The Run has not opened today. It opens at 09:05."
+    return (
+        "Today's open did not finish setting this strategy up. Pause the Run, then Start it, "
+        "to try again."
+    )
+
+
+def _member_states(run, version) -> dict[str, dict]:
+    """Each direct member's state, settings and Health on the Run page, by seat.
+
+    The first condition that holds wins: running; not let in today (no entry,
+    or a stamp that is not today's); an error the host recorded; started today
+    and not running; else waiting for its start time. The host's own error
+    text is never shown: it stays in the member's log.
+    """
+    import blueprints.python_strategy as host
+    from services import run_status
+
+    today = _today()
+    day = today.isoformat()
+    entries = {config.get("seat"): (sid, config) for sid, config in host.run_member_entries(run.id)}
+    opened = bool(_days(run.id, today))
+    refused = {
+        (event.detail or {}).get("seat"): (event.detail or {}).get("reason")
+        for event in _session()
+        .query(rdb.StrategyRunEvent)
+        .filter_by(run_id=run.id, kind="member_not_let_in")
+        .order_by(rdb.StrategyRunEvent.id)
+        if (event.detail or {}).get("day") == day
+    }
+    now = datetime.now(IST)
+    out = {}
+    for member in _members(version):
+        settings = member.settings or {}
+        host_id, config = entries.get(member.seat, (None, None))
+        if config is not None and host._is_strategy_running(host_id, config):
+            state, message = "running", "Running"
+        elif config is None or config.get("run_day") != day:
+            state = "not_let_in"
+            message = _not_let_in(run, day, opened, refused.get(member.seat))
+        elif config.get("is_error"):
+            state, message = (
+                "error",
+                (
+                    f"{member.label} stopped with an error. Its log on the server has the details. "
+                    "It is let in again at the next open."
+                ),
+            )
+        elif str(config.get("last_started") or "").startswith(day):
+            state, message = (
+                "stopped",
+                ("Ran today and has stopped. It is let in again at the next open."),
+            )
+        else:
+            state, message = "waiting", f"Starts at {settings['schedule']['start']}."
+        ledger = _ledger(settings)
+        out[member.seat] = {
+            "state": state,
+            "state_message": message,
+            "launcher": bool(settings.get("launcher")),
+            "env": settings.get("env") or {},
+            "runtime_status": run_status.read(ledger, now) if ledger else None,
+        }
+    return out
 
 
 def list_runs(owner: str) -> list[dict]:
@@ -1305,6 +1881,10 @@ def backtest(run_id: int, owner: str, start: str, end: str) -> dict:
     )
 
     run = _run(run_id, owner)
+    if _is_direct(run):
+        raise RunError(
+            "Backtests are for copied Runs. Each strategy can be backtested from Research."
+        )
     try:
         first, last = backtest_window(start, end)
     except HostedError as e:
@@ -1622,7 +2202,9 @@ def _sources(fingerprints=None, owner: str | None = None) -> list[dict]:
         rdb.StrategyRun.status.in_(("active", "paused"))
     ):
         version = version_in_force(run.id, _today())
-        for m in _members(version) if version else []:
+        if version is None or version.execution == DIRECT:
+            continue
+        for m in _members(version):
             copied_by.setdefault(m.fingerprint, []).append(run.name)
     out = []
     for source in query.order_by(rdb.StrategyRunSource.id):

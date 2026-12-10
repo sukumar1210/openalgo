@@ -88,6 +88,10 @@ The Runs release (fork) adds ``strategy_runs``, ``strategy_run_versions``,
 new tables, empty for every existing database, which is the truth: there were
 no Runs before.
 
+The direct Runs release adds ``strategy_run_versions.execution`` (NOT NULL
+DEFAULT 'copy'): every Run before it was copied, which is exactly what the
+default says. Nothing existing is rewritten.
+
 This migration is idempotent - safe to run multiple times.
 
 Usage:

@@ -191,6 +191,46 @@ def test_the_migration_brings_a_populated_backtest_release_database_forward(tmp_
     assert SANDBOX_TABLES <= tables
 
 
+def test_the_migration_gives_every_existing_run_version_the_copy_execution(tmp_path):
+    """A populated research.db from before direct Runs, forced back to the old schema."""
+    import os
+    import sqlite3
+
+    from sqlalchemy import create_engine
+
+    from database.research_db import Base
+
+    path = tmp_path / "research.db"
+    engine = create_engine(f"sqlite:///{path}")
+    Base.metadata.create_all(engine)
+    engine.dispose()
+    with sqlite3.connect(path) as db:
+        db.execute("ALTER TABLE strategy_run_versions DROP COLUMN execution")
+        db.execute(
+            "INSERT INTO strategy_runs (id, owner, name, status, created_at, updated_at) "
+            "VALUES (1, 'u', 'res1', 'active', '2026-12-08 09:00:00', '2026-12-08 09:00:00')"
+        )
+        for number in (1, 2):
+            db.execute(
+                "INSERT INTO strategy_run_versions (run_id, number, effective_from, capital, mode, "
+                "policy, \"limit\", created_at) VALUES (1, ?, '2026-12-0' || ?, 500000, "
+                "'isolated', 'own', 'capital', '2026-12-08 09:00:00')",
+                (number, number),
+            )
+    env = dict(os.environ, RESEARCH_DATABASE_URL=f"sqlite:///{path}")
+
+    pending = _migrate(env, "--status")
+    assert pending.returncode == 1 and "strategy_run_versions.execution" in pending.stdout
+    assert _migrate(env).returncode == 0
+    assert _migrate(env).returncode == 0  # twice: nothing left to do
+    assert "Up to date" in _migrate(env, "--status").stdout
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT execution FROM strategy_run_versions").fetchall() == [
+            ("copy",),
+            ("copy",),
+        ]
+
+
 def test_the_migration_backfills_dataset_facts_from_their_snapshots(tmp_path):
     """Data-derived, guarded, idempotent; a missing snapshot is reported, not invented."""
     import os

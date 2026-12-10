@@ -21,7 +21,7 @@ logger = get_logger(__name__)
 runs_bp = Blueprint("runs", __name__, url_prefix="/runs")
 
 #: What a definition is made of, as the create and edit forms send it.
-DEFINITION = ("capital", "mode", "policy", "limit", "members", "loss_limit_pct")
+DEFINITION = ("capital", "mode", "policy", "limit", "members", "loss_limit_pct", "execution")
 ACTIONS = {
     "start": run_service.start,
     "pause": run_service.pause,
@@ -117,6 +117,13 @@ def strategy_run_days(strategy_id):
     return _answer(
         lambda: strategy_runs.run_days(session.get("user"), strategy_id), failed=READ_FAILED
     )
+
+
+@runs_bp.route("/api/form-options")
+@check_session_validity
+def form_options():
+    """What the Run form offers a direct member: its setting names, and which strategies are launchers."""
+    return _answer(lambda: run_service.form_options(session.get("user")), failed=READ_FAILED)
 
 
 @runs_bp.route("/api/runs")

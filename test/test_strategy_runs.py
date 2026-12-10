@@ -253,6 +253,7 @@ YESTERDAY = (NOW - timedelta(days=1, hours=2)).isoformat()
         ({"last_started": YESTERDAY, "manually_stopped": True}, "by_hand"),
         ({"last_started": YESTERDAY, "last_stopped": YESTERDAY}, "on_schedule"),
         ({}, "never"),
+        ({"manually_stopped": True}, "never"),  # a new upload: saved stopped, never started
     ],
 )
 def test_how_the_last_session_ended(config, ended):
