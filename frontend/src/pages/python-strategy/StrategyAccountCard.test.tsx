@@ -136,6 +136,11 @@ describe('StrategyAccountCard', () => {
         'aria-describedby',
         'account-card-problem'
       )
+      // The name keeps its own hint and gains the refusal.
+      expect(screen.getByLabelText('Name')).toHaveAttribute(
+        'aria-describedby',
+        'account-label-hint account-card-problem'
+      )
     })
 
     it('and clears it when the strategy starts', async () => {
