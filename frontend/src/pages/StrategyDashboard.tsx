@@ -102,7 +102,9 @@ export default function StrategyDashboard() {
           Every strategy's Sandbox trading: Python strategies, strategy-module strategies and any
           other order name. P&L is realized by trade date, as the Sandbox computes it, after the
           charges a Sandbox day is costed with. A Python strategy trades its own capital: what it
-          started with plus its own net P&L of every earlier day.
+          started with plus its own net P&L of every earlier day. Returns and drawdowns here are
+          measured on that declared capital; the P&L page measures a strategy on the balance of
+          the account it trades.
         </p>
       </div>
 

@@ -8,6 +8,23 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Runs: the P&L page measures shared money once (fork)
+
+- **Fixed: strategies sharing the main Sandbox account were each given its
+  whole capital.** Three strategies on one 5,00,000 account read as 15,00,000
+  of opening capital, so their combined return and drawdown read a third of
+  what they were. Each strategy outside Runs is now measured on the account's
+  one capital, and together they open with it once.
+- **Fixed: choosing the main account with its strategies, or a Run with its
+  strategies, counted their P&L twice.** The combined figures now count each
+  once and the page says which choices were already part of another.
+- **Fixed: "Capital now" added only the last day.** It is now what the window
+  opened with plus everything since, as the account's balance moved.
+- **Changed: gross and net are said apart.** The main Sandbox account is never
+  charged, so its charges are modelled: the page shows Account P&L (what the
+  balance moved by), the charges and whether they were paid or modelled, and
+  the net after them.
+
 ### Runs: a reader for the health algo-trading reports (fork)
 
 - **New, not yet on any page:** OpenAlgo can read the small status file an

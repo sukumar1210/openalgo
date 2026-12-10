@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getPnl, type PnlQuery, type PnlSeries, type Run } from '@/api/runs'
 import PnlDashboard, { windowOf } from './PnlDashboard'
-import { dayRows, toCsv } from './PnlReport'
+import { dayRows, PnlReport, toCsv } from './PnlReport'
 
 vi.mock('@/components/portfolio/PortfolioLineChart', () => ({
   PortfolioLineChart: ({ series }: { series: { name: string }[] }) => (
@@ -138,7 +138,8 @@ function csvCells(line: string): string[] {
 
 afterEach(() => vi.clearAllMocks())
 
-describe('PnlDashboard', () => {
+// Whole pages render: give them room beside other files on a loaded machine.
+describe('PnlDashboard', { timeout: 15_000 }, () => {
   it('shows every Run that traded, and the picker changes the series', async () => {
     renderPage()
     const chart = await screen.findAllByRole('list', { name: 'chart' })
@@ -195,17 +196,91 @@ describe('PnlDashboard', () => {
       const cells = within(row)
         .getAllByRole('cell')
         .map((c) => c.textContent)
-      const [date, name, , , , , net, trades] = csvCells(lines[i + 1])
-      expect([cells[0], cells[1], cells[7]]).toEqual([date, name, trades])
+      const [date, name, , , , , net, , trades] = csvCells(lines[i + 1])
+      expect([cells[0], cells[1], cells[8]]).toEqual([date, name, trades])
       expect(Number((cells[6] ?? '').replace(/[^0-9.-]/g, ''))).toBe(Number(net))
     })
   })
 })
 
+describe('the main account and its strategies', { timeout: 15_000 }, () => {
+  // Three strategies on one main Sandbox account of 5,00,000: day one -8,844
+  // gross, day two +4,356.12. The account is never charged, so its balance
+  // moves by the gross: it ends at 4,95,512.12, whatever the modelled charges.
+  const days = [
+    { date: '2026-12-07', opening: 500000, pnl: -8844, charges: 60, net: -8904 },
+    { date: '2026-12-08', opening: 491156, pnl: 4356.12, charges: 40, net: 4316.12 },
+  ].map((d, i, all) => ({
+    ...d,
+    transfer: 0,
+    trades: 4,
+    account: d.pnl,
+    cumulative: all.slice(0, i + 1).reduce((t, x) => t + x.net, 0),
+  }))
+  const combined: PnlSeries = {
+    key: 'combined',
+    name: 'Combined',
+    kind: 'combined',
+    daily: days,
+    charged: false,
+    summary: {
+      ...summary,
+      total_pnl: -4587.88,
+      gross_pnl: -4487.88,
+      charges: 100,
+      return_pct: -0.917576,
+      basis: 500000,
+      account_pnl: -4487.88,
+      capital_now: 495512.12,
+    },
+  }
+  const kpi = (label: string) =>
+    (screen.getByText(label).parentElement?.textContent ?? '').replace(/[^0-9.-]/g, '')
+
+  it('says the charges are modelled, and the capital follows the account', async () => {
+    vi.mocked(getPnl).mockResolvedValueOnce({
+      series: [{ ...combined, key: 'main', name: 'Main Sandbox account', kind: 'main' }],
+      combined,
+      note: 'res1, res1_1330 are already part of Main Sandbox account, so they are counted once, in it.',
+    })
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PnlReport
+          query={{ main: true, strategies: ['name:res1', 'name:res1_1330'] }}
+          view="combined"
+        />
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByText('Net, after modelled charges')).toBeInTheDocument()
+    expect(kpi('Account P&L')).toContain('-4487.88')
+    expect(kpi('Capital now')).toContain('495512.12')
+    expect(
+      screen.getByText('modelled: the main Sandbox account is never charged')
+    ).toBeInTheDocument()
+    expect(screen.getByText(/already part of Main Sandbox account/)).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        "Return is the account balance's change; net return is after modelled charges."
+      )
+    ).toBeInTheDocument()
+    // The account's own P&L is a column of its own, in the table and the CSV.
+    const table = screen.getByRole('table', { name: 'Every day' })
+    expect(within(table).getByRole('columnheader', { name: 'Account' })).toBeInTheDocument()
+  })
+})
+
 describe('the P&L helpers', () => {
+  it('heads the CSV with the account column', () => {
+    const csv = toCsv([])
+    expect(csv.split('\n')[0]).toBe(
+      'Day,Of,Opened with,Moved at the open,Gross,Charges,Net,Account,Trades'
+    )
+  })
+
   it('quotes a name with a comma in the CSV', () => {
     const csv = toCsv(dayRows([series('run:1', 'Alpha, isolated', [['2026-10-14', 10]])]))
-    expect(csv.split('\n')[1]).toBe('2026-10-14,"Alpha, isolated",500000,0,30,20,10,2')
+    expect(csv.split('\n')[1]).toBe('2026-10-14,"Alpha, isolated",500000,0,30,20,10,10,2')
   })
 
   it('windows end today', () => {

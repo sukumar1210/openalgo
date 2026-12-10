@@ -118,10 +118,29 @@ for, each with its totals, and all of them added up by day.
 | `from`, `to` | Inclusive dates. |
 
 Each day carries its opening capital, the transfer at the open, gross,
-charges, net, trades and the running total. A booked day comes from the day's
-row; today, before the 15:40 close, is read live from the account. Totals and
-drawdown are `services/strategy_performance_service.daily_summary`, measured
-on the opening capital of the first day shown.
+charges, net, trades, the running total and `account`: what the account's
+balance moved by, the net when the account paid its charges and the gross when
+it did not. A booked day comes from the day's row; today, before the 15:40
+close, is read live from the account. Totals and drawdown are
+`services/strategy_performance_service.daily_summary`, measured on the opening
+capital of the first day shown. Each series also carries `basis`,
+`account_pnl` and `capital_now` (the last day's opening plus that day's
+`account`), and `charged`.
+
+**One capital per account.** The main account and every strategy outside Runs
+trade one account, so they share its one capital: each strategy is measured on
+the account's capital, and its opening on a day is that capital plus what it
+made earlier in the window. The main account is never charged, so its charges
+are modelled (`charged` false) and its balance moves by the gross. A Run's
+accounts pay their charges (`charged` true).
+
+**Combined, each thing once.** The combined series counts each account's
+capital once: the main account's strategies together open with its capital,
+not with it once per strategy; a Run's strategies open with their shares of
+the Run's capital. A series that is part of another one asked for (a strategy
+outside Runs asked for with the main account, a strategy of a Run asked for
+with the Run) is left out of the combined series, or its P&L would count twice,
+and the answer's `note` names it.
 
 ## Backtests
 
