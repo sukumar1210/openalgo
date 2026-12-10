@@ -44,6 +44,11 @@ export interface StrategyPerformance {
   name: string
   /** The order names that are this strategy's own. */
   tags: string[]
+  /**
+   * Names other than its own that its orders in the window carry: names a
+   * Python strategy's research link learned, so its history includes them.
+   */
+  other_names: string[]
   summary: PerformanceSummary
   daily: DailyPnl[]
 }

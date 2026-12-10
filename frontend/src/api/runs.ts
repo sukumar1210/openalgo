@@ -268,6 +268,8 @@ export interface PnlSeries {
   }
   /** True when the accounts paid the charges, false when they are only modelled, null for a mix. */
   charged?: boolean | null
+  /** A strategy outside Runs: names other than its own that its orders in the window carry. */
+  other_names?: string[]
 }
 
 export interface PnlData {

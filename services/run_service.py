@@ -1995,19 +1995,18 @@ def pnl(owner: str, *, runs=(), members=(), main=False, strategies=(), start=Non
         wanted = set(strategies)
         for row in seen["strategies"]:
             if row["key"] in wanted:
-                series.append(
-                    _series(
-                        row["key"],
-                        row["name"],
-                        row["kind"],
-                        main_book.opened([dict(d) for d in row["daily"]]),
-                        window["basis"],
-                        book=MAIN_BOOK,
-                        part_of="main",
-                        charged=False,
-                        capital_now=window["capital_now"],
-                    )
+                line = _series(
+                    row["key"],
+                    row["name"],
+                    row["kind"],
+                    main_book.opened([dict(d) for d in row["daily"]]),
+                    window["basis"],
+                    book=MAIN_BOOK,
+                    part_of="main",
+                    charged=False,
+                    capital_now=window["capital_now"],
                 )
+                series.append({**line, "other_names": row["other_names"]})
 
     combined, note = _combined(series, main_book, start, end)
     return {"series": series, "combined": combined, "note": note}

@@ -216,6 +216,11 @@ def daily_summary(daily: list[dict], capital: float) -> dict:
     }
 
 
+def _day(stamp) -> date:
+    """A fill's trade date, as daily_results dates it."""
+    return stamp.date() if hasattr(stamp, "date") else date.fromisoformat(str(stamp)[:10])
+
+
 def _series(daily: list[dict]) -> list[dict]:
     total, out = 0.0, []
     for d in daily:
@@ -245,6 +250,18 @@ def performance(user_id: str, start: str | None = None, end: str | None = None, 
             and (last is None or d["date"] <= last.isoformat())
         ]
         own = row["start_capital"]
+        # A Python strategy keeps the order names its research link learned, so its
+        # history can hold orders placed under an earlier name; the row says which.
+        other_names = sorted(
+            {
+                f["strategy"]
+                for f in fills
+                if f["reason"] == "signal"
+                and f["strategy"] != row["name"]
+                and (first is None or _day(f["timestamp"]) >= first)
+                and (last is None or _day(f["timestamp"]) <= last)
+            }
+        )
         # Measured on the capital the strategy had when the window opened.
         basis = capital_on(own, every_day, first or date.min) if own else account
         held = [p for p in book(fills, {}, today)["positions"] if p["quantity"]]
@@ -253,7 +270,7 @@ def performance(user_id: str, start: str | None = None, end: str | None = None, 
             summary["start_capital"] = own
             summary["capital"] = capital_on(own, every_day, today + timedelta(days=1))
             summary["capital_today"] = capital_on(own, every_day, today)
-        out.append({**row, "summary": summary, "daily": _series(daily)})
+        out.append({**row, "other_names": other_names, "summary": summary, "daily": _series(daily)})
     chosen = [row for row in out if row["key"] in set(combine)]
     combined = None
     if chosen:

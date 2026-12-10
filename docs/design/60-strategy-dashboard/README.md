@@ -22,6 +22,13 @@ A name is claimed once, in that order, so the same fills never sit in two rows
 or twice in a combined curve. Research's own session names (`research:`) and
 the Sandbox's square-off (`AUTO_SQUARE_OFF`) are never rows.
 
+A learned name can be one the script ran under before it was renamed or its id
+reused, so a row's history can hold another strategy's orders. The names are
+kept, and the row says so: each row carries `other_names`, the names other than
+its own that its orders in the window carry, and the dashboard and the P&L
+page's Who made it show "includes orders named X". A window after those orders
+shows nothing.
+
 A strategy bound to a Sandbox account of its own is read from both books: the
 main book before it was bound, its account after, closed accounts included
 (`strategy_books`). Each book is attributed on its own, so a square-off in one

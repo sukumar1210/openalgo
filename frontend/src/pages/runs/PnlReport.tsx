@@ -329,6 +329,11 @@ export function PnlReport({
                     {money(x.summary.total_pnl)}
                   </span>
                 </div>
+                {x.other_names && x.other_names.length > 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    Includes orders named {x.other_names.join(', ')}
+                  </p>
+                )}
                 <div className="h-2 rounded bg-muted" aria-hidden="true">
                   <div
                     className="h-2 rounded"

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { getDashboard, getLedger, type StrategyPerformance } from '@/api/strategy-dashboard'
 import StrategyDashboard from './StrategyDashboard'
@@ -39,10 +39,15 @@ const row = (
   kind,
   name,
   tags: [name],
+  other_names: [],
   summary: kind === 'python' ? { ...summary, start_capital: 500000, capital: 500050 } : summary,
   daily: [{ date: '2026-10-08', pnl: 100, charges: 10, net: 90, trades: 2, cumulative: 90 }],
 })
-const strategies = [row('python:a', 'Alpha', 'python'), row('module:7', 'Iron fly', 'module')]
+const strategies = [
+  // Alpha's research link learned an earlier order name, and this window has orders under it.
+  { ...row('python:a', 'Alpha', 'python'), other_names: ['alpha_a_adapter'] },
+  row('module:7', 'Iron fly', 'module'),
+]
 
 vi.mock('@/api/strategy-dashboard', async (original) => ({
   ...(await original<typeof import('@/api/strategy-dashboard')>()),
@@ -96,6 +101,14 @@ describe('StrategyDashboard', () => {
     await waitFor(() => expect(getDashboard).toHaveBeenLastCalledWith('', '', ['python:a']))
     expect(await screen.findByText('Combined net P&L')).toBeInTheDocument()
     expect(screen.getByRole('list', { name: 'chart' })).toHaveTextContent('Combined')
+  })
+
+  it('says when a row includes orders placed under another name', async () => {
+    renderPage()
+    const alpha = (await screen.findByRole('checkbox', { name: 'Show Alpha' })).closest('tr')!
+    expect(within(alpha).getByText('includes orders named alpha_a_adapter')).toBeInTheDocument()
+    const fly = screen.getByRole('checkbox', { name: 'Show Iron fly' }).closest('tr')!
+    expect(within(fly).queryByText(/includes orders named/)).not.toBeInTheDocument()
   })
 
   it('shows net P&L with its charges, and a Python strategy its own capital', async () => {
