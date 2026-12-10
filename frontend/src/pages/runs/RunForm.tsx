@@ -5,7 +5,7 @@
 // (portfolio/run_capital.py), so what is shown is what will happen.
 
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { pythonStrategyApi } from '@/api/python-strategy'
 import {
@@ -486,14 +486,7 @@ export default function RunForm() {
                 <TableHead>Strategy</TableHead>
                 <TableHead>Label</TableHead>
                 {!(direct && mode === 'shared') && <TableHead>Allocation</TableHead>}
-                {direct ? (
-                  <>
-                    <TableHead>Schedule</TableHead>
-                    <TableHead>Settings</TableHead>
-                  </>
-                ) : (
-                  <TableHead>Sized by</TableHead>
-                )}
+                {!direct && <TableHead>Sized by</TableHead>}
                 <TableHead>
                   <span className="sr-only">Remove</span>
                 </TableHead>
@@ -502,115 +495,130 @@ export default function RunForm() {
             <TableBody>
               {members.map((m, i) => {
                 const s = byId.get(m.script_id)
+                // Strategy, Label, Allocation when shown, and Remove: a direct member's
+                // schedule and settings take the full width of a row of their own below,
+                // so the row fits a card about 1,000px wide without squeezing an input.
+                const columns = 3 + (direct && mode === 'shared' ? 0 : 1)
                 return (
-                  <TableRow key={m.key}>
-                    <TableCell className="min-w-56">
-                      <select
-                        aria-label={`Strategy ${i + 1}`}
-                        value={m.script_id}
-                        onChange={(e) => choose(m, e.target.value)}
-                        className="w-full rounded-md border border-input bg-background px-2 py-1.5 text-sm"
-                      >
-                        <option value="">Choose a strategy</option>
-                        {(strategies.data ?? []).map((option) => {
-                          const problem = strategyProblem(option, direct)
-                          return (
-                            <option key={option.id} value={option.id} disabled={problem !== null}>
-                              {option.name}
-                              {problem ? ` (${problem})` : ''}
-                            </option>
-                          )
-                        })}
-                      </select>
-                      {s && !direct && (
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          {(s.exchange || 'NSE').toUpperCase()} · {s.schedule_start_time} to{' '}
-                          {s.schedule_stop_time ?? 'the close'}
-                          {s.symbol_list ? ` · ${s.symbol_list.count} symbols` : ''}
-                        </p>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <Input
-                        aria-label={`Label ${i + 1}`}
-                        placeholder={s?.name ?? ''}
-                        value={m.label}
-                        maxLength={60}
-                        onChange={(e) => update(m.key, { label: e.target.value })}
-                      />
-                      {direct && m.saved_label && m.label.trim() !== m.saved_label && (
-                        <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
-                          {mode === 'isolated'
-                            ? 'Renaming a strategy gives it a new account with new money, and it starts afresh, without what it saved under its old name.'
-                            : 'Renaming a strategy makes it start afresh, without what it saved under its old name.'}
-                        </p>
-                      )}
-                    </TableCell>
-                    {!(direct && mode === 'shared') && (
+                  <Fragment key={m.key}>
+                    <TableRow className={cn(direct && 'border-b-0')}>
                       <TableCell className="min-w-56">
-                        <div className="flex gap-2">
+                        <select
+                          aria-label={`Strategy ${i + 1}`}
+                          value={m.script_id}
+                          onChange={(e) => choose(m, e.target.value)}
+                          className="w-full rounded-md border border-input bg-background px-2 py-1.5 text-sm"
+                        >
+                          <option value="">Choose a strategy</option>
+                          {(strategies.data ?? []).map((option) => {
+                            const problem = strategyProblem(option, direct)
+                            return (
+                              <option key={option.id} value={option.id} disabled={problem !== null}>
+                                {option.name}
+                                {problem ? ` (${problem})` : ''}
+                              </option>
+                            )
+                          })}
+                        </select>
+                        {s && !direct && (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {(s.exchange || 'NSE').toUpperCase()} · {s.schedule_start_time} to{' '}
+                            {s.schedule_stop_time ?? 'the close'}
+                            {s.symbol_list ? ` · ${s.symbol_list.count} symbols` : ''}
+                          </p>
+                        )}
+                      </TableCell>
+                      <TableCell className="min-w-44">
+                        <Input
+                          className="min-w-40"
+                          aria-label={`Label ${i + 1}`}
+                          placeholder={s?.name ?? ''}
+                          value={m.label}
+                          maxLength={60}
+                          onChange={(e) => update(m.key, { label: e.target.value })}
+                        />
+                        {direct && m.saved_label && m.label.trim() !== m.saved_label && (
+                          <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+                            {mode === 'isolated'
+                              ? 'Renaming a strategy gives it a new account with new money, and it starts afresh, without what it saved under its old name.'
+                              : 'Renaming a strategy makes it start afresh, without what it saved under its old name.'}
+                          </p>
+                        )}
+                      </TableCell>
+                      {!(direct && mode === 'shared') && (
+                        <TableCell className="min-w-80">
+                          <div className="flex gap-2">
+                            <select
+                              aria-label={`Allocation kind ${i + 1}`}
+                              value={m.allocation_kind}
+                              onChange={(e) =>
+                                update(m.key, { allocation_kind: e.target.value as AllocationKind })
+                              }
+                              className="shrink-0 rounded-md border border-input bg-background px-2 py-1.5 text-sm"
+                            >
+                              <option value="fixed">Rupees</option>
+                              <option value="percent">Share of the Run, %</option>
+                            </select>
+                            <Input
+                              className="min-w-32"
+                              aria-label={`Allocation ${i + 1}`}
+                              type="number"
+                              min={0}
+                              value={m.allocation_value}
+                              onChange={(e) => update(m.key, { allocation_value: e.target.value })}
+                            />
+                          </div>
+                        </TableCell>
+                      )}
+                      {!direct && (
+                        <TableCell>
                           <select
-                            aria-label={`Allocation kind ${i + 1}`}
-                            value={m.allocation_kind}
-                            onChange={(e) =>
-                              update(m.key, { allocation_kind: e.target.value as AllocationKind })
-                            }
+                            aria-label={`Sized by ${i + 1}`}
+                            value={m.sizing}
+                            onChange={(e) => update(m.key, { sizing: e.target.value as Sizing })}
                             className="rounded-md border border-input bg-background px-2 py-1.5 text-sm"
                           >
-                            <option value="fixed">Rupees</option>
-                            <option value="percent">Share of the Run, %</option>
+                            <option value="platform">Its capital</option>
+                            <option value="self">Its own quantity</option>
                           </select>
-                          <Input
-                            aria-label={`Allocation ${i + 1}`}
-                            type="number"
-                            min={0}
-                            value={m.allocation_value}
-                            onChange={(e) => update(m.key, { allocation_value: e.target.value })}
-                          />
-                        </div>
-                      </TableCell>
-                    )}
-                    {direct ? (
-                      <>
-                        <TableCell className="min-w-64">
-                          <MemberSchedule
-                            index={i}
-                            member={m}
-                            onChange={(patch) => update(m.key, patch)}
-                          />
                         </TableCell>
-                        <TableCell className="min-w-56">
-                          <MemberSettings
-                            index={i}
-                            names={options.data?.setting_names ?? []}
-                            env={m.env}
-                            onChange={(env) => update(m.key, { env })}
-                          />
-                        </TableCell>
-                      </>
-                    ) : (
+                      )}
                       <TableCell>
-                        <select
-                          aria-label={`Sized by ${i + 1}`}
-                          value={m.sizing}
-                          onChange={(e) => update(m.key, { sizing: e.target.value as Sizing })}
-                          className="rounded-md border border-input bg-background px-2 py-1.5 text-sm"
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setMembers((rows) => rows.filter((r) => r.key !== m.key))}
                         >
-                          <option value="platform">Its capital</option>
-                          <option value="self">Its own quantity</option>
-                        </select>
+                          Remove
+                        </Button>
                       </TableCell>
+                    </TableRow>
+                    {direct && (
+                      <TableRow>
+                        <TableCell colSpan={columns} className="pt-0">
+                          <div className="grid gap-4 md:grid-cols-2">
+                            <div className="space-y-1">
+                              <p className="text-xs font-medium text-muted-foreground">Schedule</p>
+                              <MemberSchedule
+                                index={i}
+                                member={m}
+                                onChange={(patch) => update(m.key, patch)}
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <p className="text-xs font-medium text-muted-foreground">Settings</p>
+                              <MemberSettings
+                                index={i}
+                                names={options.data?.setting_names ?? []}
+                                env={m.env}
+                                onChange={(env) => update(m.key, { env })}
+                              />
+                            </div>
+                          </div>
+                        </TableCell>
+                      </TableRow>
                     )}
-                    <TableCell>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setMembers((rows) => rows.filter((r) => r.key !== m.key))}
-                      >
-                        Remove
-                      </Button>
-                    </TableCell>
-                  </TableRow>
+                  </Fragment>
                 )
               })}
             </TableBody>
