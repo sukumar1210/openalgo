@@ -77,7 +77,7 @@ def strategy_books(user_id: str) -> list[list[dict]]:
     """The owner's main Sandbox book, then each account a strategy of theirs trades or traded.
 
     A strategy bound to a Sandbox account of its own (blueprints/python_strategy.py,
-    POST /python/account/<id>) trades there and not in the main book, so its P&L
+    opened before Runs) trades there and not in the main book, so its P&L
     is read from both: the main book before it was bound, its account after.
     Closed accounts are kept, or a strategy's past would vanish with its account.
     Each book is attributed on its own (_attributed), so a square-off in one book

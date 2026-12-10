@@ -13,7 +13,6 @@ import logging
 import os
 import platform
 import queue
-import re
 import shutil
 import signal
 import subprocess
@@ -825,7 +824,10 @@ RUN_DAY_REFUSAL = (
     "day, or when Start is pressed on a paused Run."
 )
 #: A strategy account's label: what its pages and algo-trading's run declarations call it.
-ACCOUNT_LABEL = re.compile(r"[a-z0-9][a-z0-9_]{0,39}")
+ACCOUNT_RETIRED = (
+    "A strategy can no longer be given a Sandbox account of its own. Add it to a Run to "
+    "trade it with capital of its own."
+)
 
 
 class StrategySettingsError(ValueError):
@@ -3249,119 +3251,15 @@ def _account_refusal(e: Exception):
     return jsonify({"status": "error", "message": str(e)}), 400
 
 
-def _main_book_refusal(strategy_id: str, owner: str):
-    """A refusal while the strategy still holds anything in ``owner``'s main Sandbox book, else None.
-
-    Once bound, its runs read only its own account. A position or a resting order
-    left in the main book would keep working there with nothing watching it, and a
-    CNC or NRML position would never be squared off.
-    """
-    try:
-        from services.research_hosted_service import open_sandbox_orders, open_sandbox_positions
-
-        held = open_sandbox_positions(strategy_id, owner=owner)
-        resting = open_sandbox_orders(strategy_id, owner=owner)
-    except Exception:
-        logger.exception("Python strategy %s: could not read its Sandbox book", strategy_id)
-        return jsonify(
-            {
-                "status": "error",
-                "message": "Could not check what this strategy holds in the Sandbox, so no "
-                "account was opened. Try again in a moment.",
-            }
-        ), 503
-    if not held and not resting:
-        return None
-    names = ", ".join(sorted({p["symbol"] for p in held} | {o["symbol"] for o in resting}))
-    return jsonify(
-        {
-            "status": "error",
-            "message": f"This strategy still holds positions or open orders in the Sandbox in "
-            f"{names}. Close or cancel them first: once it trades its own account, it would no "
-            "longer see them.",
-            "error_code": "MAIN_BOOK_NOT_FLAT",
-        }
-    ), 409
-
-
 @python_strategy_bp.route("/account/<strategy_id>", methods=["POST"])
 @check_session_validity
 def bind_account_route(strategy_id):
-    """Give a strategy a Sandbox account of its own, opened with the capital given.
+    """Refused: a strategy no longer gets a Sandbox account of its own.
 
-    From then on the strategy runs in Sandbox mode and trades only that account:
-    its own funds, orders, positions, square-off and the Sandbox's daily loss
-    limit, measured on its own capital. It is handed the account's worth as
-    OPENALGO_STRATEGY_CAPITAL.
+    A Run is how a strategy trades capital of its own now. Accounts opened before
+    keep working: their money moves and closing are the routes below.
     """
-    config, refusal = _stopped_strategy(strategy_id, "Sandbox account")
-    if refusal:
-        return refusal
-    from sandbox import accounts
-
-    bound = _bound_account(config)
-    if bound.state is AccountState.OPEN:
-        return jsonify(
-            {"status": "error", "message": "This strategy already has its own Sandbox account."}
-        ), 409
-    if bound.state is AccountState.UNAVAILABLE:
-        # Binding again would open a second account and lose track of the first.
-        return jsonify({"status": "error", "message": bound.unavailable_because}), 503
-    body = request.get_json(silent=True) or {}
-    label = str(body.get("label") or "").strip()
-    try:
-        capital = float(body.get("capital"))
-    except (TypeError, ValueError):
-        capital = 0.0
-    if not ACCOUNT_LABEL.fullmatch(label):
-        return jsonify(
-            {
-                "status": "error",
-                "message": "Name the account with lowercase letters, digits and underscores, "
-                "up to 40, starting with a letter or digit.",
-            }
-        ), 400
-    if not capital >= MIN_CAPITAL:
-        return jsonify(
-            {"status": "error", "message": f"Enter a capital of at least Rs {MIN_CAPITAL:,}."}
-        ), 400
-    # Charged by default, as every account is. Off keeps a run comparable with the main
-    # book, which is never charged; it is chosen once, when the account opens.
-    charges = body.get("charges", True)
-    if not isinstance(charges, bool):
-        return jsonify(
-            {"status": "error", "message": "Choose whether this account's fills are charged."}
-        ), 400
-    # One owner for the account and for every later lookup of it: a legacy strategy
-    # with no owner recorded takes the session user's, written below with the binding.
-    owner = config.get("user_id") or session.get("user")
-    held_refusal = _main_book_refusal(strategy_id, owner)
-    if held_refusal:
-        return held_refusal
-    from database.sandbox_db import SandboxAccount
-
-    if SandboxAccount.query.filter_by(
-        owner=owner, kind="strategy", label=label, status="active"
-    ).first():
-        return jsonify(
-            {"status": "error", "message": f"An open Sandbox account is already named {label}."}
-        ), 409
-    try:
-        account = accounts.create(owner, label, capital, "strategy", charges=charges)
-    except accounts.AccountError as e:
-        return _account_refusal(e)
-    binding = {"account_token": account["token"], "mode": SANDBOX, "user_id": owner}
-    # Settings belonged to the account before this one (closed elsewhere); a new account starts with none.
-    if not _update_config(strategy_id, binding, pop=("env",)):
-        accounts.close(account["principal"])  # opened a moment ago: holds nothing
-        return jsonify({"status": "error", "message": "Strategy not found"}), 404
-    from sandbox.engines import ensure_running
-
-    ensure_running()  # its resting orders fill and it is squared off with Analyzer mode off
-    logger.info("Python strategy %s bound to Sandbox account %s", strategy_id, label)
-    return jsonify(
-        {"status": "success", "account": _account_view(get_strategy_config(strategy_id))}
-    )
+    return jsonify({"status": "error", "message": ACCOUNT_RETIRED}), 410
 
 
 @python_strategy_bp.route("/account/<strategy_id>/funds", methods=["POST"])

@@ -8,6 +8,20 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Python Strategies: a strategy can no longer be given a Sandbox account of its own (fork)
+
+- **Now refused:** a request to open a strategy's own Sandbox account
+  (`POST /python/account/<id>`) is refused with "A strategy can no longer be
+  given a Sandbox account of its own. Add it to a Run to trade it with capital
+  of its own." Nothing is opened and the strategy is left as it was. The pages
+  stopped offering it in the previous change; this closes the server side, so
+  a script or an old browser tab cannot open one either.
+- **Unchanged:** accounts opened before keep trading, and still add money,
+  take it out and close. Closing one returns the strategy to the main Sandbox.
+- **For developers:** the frontend's `pythonStrategyApi.bindAccount` is gone.
+  The main-book check binding used is gone with it; leaving Sandbox mode keeps
+  its own check on the main book's positions.
+
 ### Runs: /runs lists every Run first, and strategy accounts are retired from the pages (fork)
 
 - **Changed: /runs opens on your Runs.** Each Run shows how it trades, its

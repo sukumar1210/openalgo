@@ -7,7 +7,7 @@ import { showToast } from '@/utils/toast'
 import { StrategyAccountCard } from './StrategyAccountCard'
 
 vi.mock('@/api/python-strategy', () => ({
-  pythonStrategyApi: { bindAccount: vi.fn(), fundAccount: vi.fn(), closeAccount: vi.fn() },
+  pythonStrategyApi: { fundAccount: vi.fn(), closeAccount: vi.fn() },
 }))
 
 // Toasts render nothing here, as when the Python Strategy alert category is off:
@@ -65,7 +65,6 @@ describe('StrategyAccountCard', () => {
     expect(screen.queryByText(/account of its own/)).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Add to a Run' })).toHaveAttribute('href', '/runs/new')
     expect(screen.queryByRole('button', { name: 'Open account' })).not.toBeInTheDocument()
-    expect(pythonStrategyApi.bindAccount).not.toHaveBeenCalled()
   })
 
   it('shows its account and moves money in and out of it', async () => {

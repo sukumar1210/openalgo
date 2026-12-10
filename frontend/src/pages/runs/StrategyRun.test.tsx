@@ -110,7 +110,7 @@ vi.mock('@/api/runs', async (original) => ({
 }))
 
 vi.mock('@/api/python-strategy', () => ({
-  pythonStrategyApi: { bindAccount: vi.fn(), fundAccount: vi.fn(), closeAccount: vi.fn() },
+  pythonStrategyApi: { fundAccount: vi.fn(), closeAccount: vi.fn() },
 }))
 
 function renderAt(path: string) {
