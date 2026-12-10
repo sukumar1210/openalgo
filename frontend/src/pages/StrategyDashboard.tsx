@@ -103,8 +103,8 @@ export default function StrategyDashboard() {
           other order name. P&L is realized by trade date, as the Sandbox computes it, after the
           charges a Sandbox day is costed with. A Python strategy trades its own capital: what it
           started with plus its own net P&L of every earlier day. Returns and drawdowns here are
-          measured on that declared capital; the P&L page measures a strategy on the balance of
-          the account it trades.
+          measured on that declared capital; the P&L page measures a strategy on the balance of the
+          account it trades.
         </p>
       </div>
 
@@ -251,7 +251,10 @@ function StrategyRow({
         <div className="font-medium">{row.name}</div>
         <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
           <Badge variant="outline">{KIND_LABEL[row.kind]}</Badge>
-          {row.kind !== 'other' && <span>orders named {row.tags.join(', ')}</span>}
+          {row.kind !== 'other' && <span>orders named {row.name}</span>}
+          {row.other_names.length > 0 && (
+            <span>includes orders named {row.other_names.join(', ')}</span>
+          )}
         </div>
       </TableCell>
       <TableCell className="text-right">

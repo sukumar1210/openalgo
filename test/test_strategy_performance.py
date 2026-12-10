@@ -114,6 +114,22 @@ def test_a_window_counts_only_its_own_days(book):
     assert data["combined"] is None
 
 
+def test_a_row_names_the_other_order_names_its_window_includes(book):
+    """A Python strategy keeps the names its research link learned; its row says so."""
+    every = perf.performance(USER)
+    alpha = next(r for r in every["strategies"] if r["key"] == "python:alpha_1")
+    assert alpha["other_names"] == ["alpha_obs_1"]
+    assert all(r["other_names"] == [] for r in every["strategies"] if r is not alpha)
+
+    # Only its own name traded from the 9th: the square-off is never a name of its own.
+    later = perf.performance(USER, start="2026-10-09")
+    alpha = next(r for r in later["strategies"] if r["key"] == "python:alpha_1")
+    assert alpha["other_names"] == []
+    earlier = perf.performance(USER, end="2026-10-08")
+    alpha = next(r for r in earlier["strategies"] if r["key"] == "python:alpha_1")
+    assert alpha["other_names"] == ["alpha_obs_1"]
+
+
 def test_a_ledger_shows_its_own_fills_and_its_share_of_the_square_off(book):
     fills = perf.ledger(USER, "python:alpha_1")
 

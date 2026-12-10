@@ -583,6 +583,31 @@ def _main_account_of_three(world, monkeypatch):
     return ["python:res1", "python:res1_1330", "python:res1_trail3"]
 
 
+def test_a_strategy_line_names_the_orders_it_includes_under_another_name(world, monkeypatch):
+    """res1's research link learned "alpha_a_adapter": its line says its history includes those."""
+    from services import run_service
+    from services import strategy_performance_service as perf
+
+    _main_account_of_three(world, monkeypatch)
+    real = perf._python_strategies
+    monkeypatch.setattr(
+        perf,
+        "_python_strategies",
+        lambda: [
+            (sid, name, tags | ({"alpha_a_adapter"} if sid == "res1" else set()), capital)
+            for sid, name, tags, capital in real()
+        ],
+    )
+    _trade(world.owner, "alpha_a_adapter", "BUY", 1, 100, DAY1)
+    _trade(world.owner, "alpha_a_adapter", "SELL", 1, 101, DAY1)
+
+    data = run_service.pnl(world.owner, strategies=["python:res1", "python:res1_1330"])
+    named = {one["key"]: one["other_names"] for one in data["series"]}
+    assert named == {"python:res1": ["alpha_a_adapter"], "python:res1_1330": []}
+    later = run_service.pnl(world.owner, strategies=["python:res1"], start=DAY2.isoformat())
+    assert later["series"][0]["other_names"] == []
+
+
 def test_strategies_sharing_the_main_account_share_its_one_capital(world, monkeypatch):
     """Three strategies on one 5,00,000 account open with 5,00,000, not 15,00,000."""
     from services import run_service

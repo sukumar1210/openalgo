@@ -337,6 +337,33 @@ describe('the main account and its strategies', { timeout: 15_000 }, () => {
   })
 })
 
+describe('a line under more than one order name', () => {
+  it('says which other names its orders carry', async () => {
+    vi.mocked(getPnl).mockResolvedValueOnce({
+      series: [
+        {
+          ...series('python:res1', 'res1', [['2026-12-07', 100]]),
+          kind: 'python',
+          other_names: ['alpha_a_adapter'],
+        },
+        {
+          ...series('python:res1_1330', 'res1_1330', [['2026-12-07', 50]]),
+          kind: 'python',
+          other_names: [],
+        },
+      ],
+      combined: series('combined', 'Combined', [['2026-12-07', 150]]),
+    })
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PnlReport query={{ strategies: ['python:res1', 'python:res1_1330'] }} view="individual" />
+      </QueryClientProvider>
+    )
+    expect(await screen.findByText('Includes orders named alpha_a_adapter')).toBeInTheDocument()
+    expect(screen.getAllByText(/Includes orders named/)).toHaveLength(1)
+  })
+})
+
 describe('the filter', () => {
   const onlyOutside = () => {
     server.preferences.pnl_hidden = ['run:1', 'run:2', 'main']

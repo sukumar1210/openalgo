@@ -8,6 +8,17 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategy Dashboard and P&L page: a row says when it includes orders under another name (fork)
+
+- **New:** a Python strategy's row on the Strategy Dashboard, and its line in
+  the P&L page's Who made it, say "includes orders named X" when the window
+  holds orders placed under a name other than its own. A Python strategy keeps
+  every order name it was seen trading under (for example before a rename), so
+  its history can include orders another script placed under that name. Choose
+  a window after those orders and the note goes, with them.
+- **Changed:** the dashboard row's "orders named" now gives the strategy's own
+  name; the other names it claims are the ones the note lists.
+
 ### Python Strategies: a strategy can no longer be given a Sandbox account of its own (fork)
 
 - **Now refused:** a request to open a strategy's own Sandbox account
