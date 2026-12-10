@@ -231,9 +231,10 @@ export function StrategyAccountCard({
               <Label htmlFor="account-label">Name</Label>
               <Input
                 id="account-label"
-                aria-describedby={problem ? 'account-card-problem' : undefined}
                 placeholder="alpha_a_1510"
-                aria-describedby="account-label-hint"
+                aria-describedby={
+                  problem ? 'account-label-hint account-card-problem' : 'account-label-hint'
+                }
                 value={label}
                 disabled={running || busy}
                 onChange={(e) => setLabel(e.target.value)}
