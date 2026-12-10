@@ -386,11 +386,11 @@ export default function PythonStrategyGuide() {
                 5
               </Badge>
               <div>
-                <p className="font-medium">Start or schedule</p>
+                <p className="font-medium">Start it</p>
                 <p className="text-sm text-muted-foreground">
-                  Click <strong>Start</strong> to run immediately, or configure a schedule (e.g.
-                  09:15&ndash;15:30 Mon&ndash;Fri for NSE). The host auto-starts and auto-stops your
-                  strategy at the scheduled times, respecting the exchange's holiday calendar.
+                  A new upload is stopped until you press <strong>Start</strong>. From then on the
+                  host starts and stops it at its scheduled times (e.g. 09:15&ndash;15:30
+                  Mon&ndash;Fri for NSE), respecting the exchange's holiday calendar.
                 </p>
               </div>
             </div>

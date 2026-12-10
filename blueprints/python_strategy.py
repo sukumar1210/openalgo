@@ -2686,6 +2686,9 @@ def new_strategy():
                     "schedule_start": schedule_start,
                     "schedule_stop": schedule_stop,
                     "schedule_days": schedule_days,
+                    # Fork: an upload starts nothing until Start is pressed. A Run gives
+                    # each membership a schedule of its own (docs/design/63-runs/README.md).
+                    "manually_stopped": True,
                 }
             save_configs()
 
