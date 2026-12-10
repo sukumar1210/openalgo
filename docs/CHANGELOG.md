@@ -8,6 +8,17 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Runs: a reader for the health algo-trading reports (fork)
+
+- **New, not yet on any page:** OpenAlgo can read the small status file an
+  algo-trading runtime writes about its own health
+  (`paper_data/runs_status/<ALGO_PAPER_RUN>.json`) and say healthy, warning,
+  fault or unknown. A runtime is never shown as healthy by default: a missing,
+  late, oversized or malformed file reads as unknown, and says which. No file
+  can make a page fail. The Runs pages start
+  showing it as Health in a later release. The file contract is in
+  `docs/design/63-runs/README.md`.
+
 ### Python Strategies: a new upload starts nothing by itself (fork)
 
 - **Changed: a strategy uploaded at Python Strategies is saved stopped.** It no

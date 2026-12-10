@@ -208,6 +208,65 @@ Scenarios, Compare scenarios and Accounts. Code:
 The Strategy Dashboard (`/strategy-dashboard`) stays: its per-strategy
 ledgers have no place on the P&L page, which links to it.
 
+## Runtime status
+
+An algo-trading runtime reports its own health in a small file, and OpenAlgo
+only reads it (`services/run_status.py`). A runtime is never healthy by
+default: anything the reader cannot vouch for reads as unknown, with the
+reason. Nothing reads processes, because a process that is running is not a
+session that is healthy.
+
+**The file.** `paper_data/runs_status/<ALGO_PAPER_RUN>.json`, written whole and
+put in place with `os.replace`: as the session's stage changes (refreshed while
+it holds a position and while it waits for a mark), and once more when the
+session ends. A killed writer leaves a `.tmp` file beside it, never a cut-off
+status file, so a malformed file is a fault worth a warning. In the container
+the directory is `/app/paper_data/runs_status`; a development checkout has no
+such directory, and every runtime reads as unknown.
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `schema` | integer | yes | 1 |
+| `run` | string | yes | Equals the file name without `.json` |
+| `written_at` | ISO 8601 time with offset | yes | When the file was written |
+| `valid_until` | ISO 8601 time with offset | yes | Live: `written_at` + 180 s. Final: 09:17 IST on the next NSE trading day. |
+| `health` | `ok`, `warning` or `fault` | yes | The runtime's own verdict |
+| `message` | string | yes | One sentence for a trader, written by algo-trading. A final file's names the date. |
+| `since` | ISO 8601 time with offset | no | When the current health began; ignored if after `written_at` |
+
+**What the reader answers**, `read(name, now)` returning
+`{state, reason, message, as_of}`:
+
+| Condition | State, reason | Shown |
+| --- | --- | --- |
+| No file | unknown, `absent` | "Unknown: no status reported" |
+| Not a regular file (a directory, a FIFO, a device), or no permission | unknown, `unreadable` | "Unknown: the status file could not be read" |
+| Over 4 KB | unknown, `too_large` | "Unknown: the status file is not in the expected form" |
+| A name outside `[A-Za-z0-9_-]{1,64}` (checked before any path is built), not JSON, not an object, a required field missing or of the wrong type, a time without an offset or out of range, `health` not one of the three | unknown, `malformed` | "Unknown: the status file is not in the expected form" |
+| `schema` not 1 | unknown, `wrong_schema` | "Unknown: the status file is in a format this OpenAlgo does not read" |
+| `run` not the file name | unknown, `run_mismatch` | "Unknown: the status file names a different run" |
+| `written_at` later than now | unknown, `future` | "Unknown: the status file is dated later than now" |
+| `valid_until` more than 7 days after `written_at` | unknown, `over_long` | "Unknown: the status file claims to be valid for more than a week" |
+| `valid_until` earlier than now | unknown, `late` | "Unknown: last report 10:15", or "Unknown: last report 8 Dec 15:10" when written on an earlier day |
+| Otherwise `ok` | healthy, `reported` | "Healthy: <message>" |
+| Otherwise `warning` or `fault` | warning or fault, `reported` | "Warning since 10:02: <message>" (or "Fault ..."); "Warning: <message>" without a usable `since` |
+
+- Times are shown in IST. A report is current up to and including its
+  `valid_until`.
+- The message is shown as one line of plain text: control characters, terminal
+  escapes and the bidirectional overrides are removed, runs of white space
+  become one space, and over 200 characters it is cut to 197 and ends "...". An
+  empty message shows the state alone ("Healthy").
+- The 7-day cap guards against a writer fault: a Friday final file is valid for
+  about 65 hours, longer over a holiday.
+- A missing or late file is expected and not logged. Every other
+  unknown is logged as a warning once an hour for each run and reason, so a new
+  schema or a broken writer shows in the log without repeating on every
+  refresh.
+- A bad file never raises: no file can make the Runs pages fail.
+- A Run's row shows the worst of its members' states: fault, then warning,
+  then unknown, then healthy (`worst`).
+
 ## Not yet
 
 - Members trade NSE and BSE equity intraday only.
