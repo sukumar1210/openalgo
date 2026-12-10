@@ -61,14 +61,7 @@ def fill(principal, action, quantity, ltp, market, tag="e2e"):
 def open_two_runs(app, host, market):
     """alpha: bought and sold at a Rs 1,000 profit, charged. res1: still holds 4, uncharged."""
     bind(app, host, "alpha_1510", "alpha_a_1510")
-    status, body = call(
-        app,
-        host,
-        "bind_account_route",
-        "res1_1510",
-        {"label": "res1_1510", "capital": 500000, "charges": False},
-    )
-    assert status == 200, body
+    bind(app, host, "res1_1510", "res1_1510", charges=False)
     a, b = principal_of(host, "alpha_1510"), principal_of(host, "res1_1510")
     fill(a, "BUY", 10, 2500, market)
     fill(b, "BUY", 4, 2500, market)
@@ -335,24 +328,6 @@ def test_each_endpoint_answers_for_the_session_user(app, host, market, runs):
     assert get(app, host.owner, "strategy_run", "nothing")[0] == 400
     assert get(app, host.owner, "strategy_run_trades", "alpha_1510", query={"page": "x"})[0] == 400
     assert get(app, "somebody-else", "strategy_run", "alpha_1510")[0] == 400
-
-
-# ---------------------------------------------------------------- opening an account
-
-
-def test_an_account_opens_uncharged_only_when_asked(app, host):
-    from sandbox import accounts
-
-    bind(app, host, "alpha_1510", "alpha_a_1510")
-    assert accounts.get(principal_of(host, "alpha_1510"))["charges"] is True
-    status, body = call(
-        app,
-        host,
-        "bind_account_route",
-        "res1_1510",
-        {"label": "res1_1510", "capital": 500000, "charges": "no"},
-    )
-    assert status == 400 and "charged" in body["message"]
 
 
 # ---------------------------------------------------------------- the Strategy Dashboard

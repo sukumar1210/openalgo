@@ -7,16 +7,17 @@ believes it holds, and each run's end-of-day position check and its resume
 read a book that is not its own. They also share one .env, so a run's exit
 time and stop cannot differ from its sibling's.
 
-Binding a strategy (POST /python/account/<id>) opens a Sandbox account of
-kind "strategy" at a stated capital and sets the strategy to Sandbox mode. Its
+A strategy bound to a Sandbox account of kind "strategy", at a stated capital,
+is in Sandbox mode. Binding a new one (POST /python/account/<id>) is refused
+now that a Run gives a strategy capital of its own; the accounts opened before
+keep working, and these tests open theirs the way the route used to. Its
 runs are handed that account's key, so its orders, positions, square-off and
 the Sandbox's daily loss limit (a share of its own capital, the main book's
 rule) are its own, and they are handed the account's worth as
 OPENALGO_STRATEGY_CAPITAL. Its own settings (POST /python/settings/<id>) reach
 only its own runs, and only the names in STRATEGY_SETTING_NAMES: a strategy that
 is not bound takes none, and a stored name outside that set refuses the start.
-Binding is refused while the strategy still holds anything in the main Sandbox
-book, and an account lookup that cannot answer is never read as "closed". A
+An account lookup that cannot answer is never read as "closed". A
 strategy that is not bound is launched exactly as before.
 """
 
@@ -119,10 +120,21 @@ def call(app, host, view_name, sid, body=None):
     return status, response.get_json()
 
 
-def bind(app, host, sid, label, capital=500000):
-    status, body = call(app, host, "bind_account_route", sid, {"label": label, "capital": capital})
-    assert status == 200, body
-    return body["account"]
+def bind(app, host, sid, label, capital=500000, charges=True):
+    """A strategy account opened as the retired route did, for the accounts that still exist.
+
+    The route now refuses (test_a_strategy_account_can_no_longer_be_opened); what an
+    account already opened does is what these tests cover.
+    """
+    from sandbox import accounts
+
+    module = host.module
+    owner = host.configs[sid].get("user_id") or host.owner
+    account = accounts.create(owner, label, capital, "strategy", charges=charges)
+    binding = {"account_token": account["token"], "mode": module.SANDBOX, "user_id": owner}
+    assert module._update_config(sid, binding, pop=("env",))
+    with app.test_request_context():
+        return module._account_view(module.get_strategy_config(sid))
 
 
 def run_key(host, sid) -> str:
@@ -236,21 +248,18 @@ def test_funds_can_be_added_and_taken_out_only_from_what_is_free(app, host, monk
     assert status == 200 and body["account"]["equity"] == 500000.0
 
 
-def test_labels_are_plain_and_unique_among_open_accounts(app, host):
-    for bad in ("Alpha A", "", "_x", "a" * 41, "alpha-a"):
-        status, _ = call(
-            app, host, "bind_account_route", "alpha_1510", {"label": bad, "capital": 500000}
-        )
-        assert status == 400, bad
-    bind(app, host, "alpha_1510", "alpha_a_1510")
+def test_a_strategy_account_can_no_longer_be_opened(app, host):
+    from database.sandbox_db import SandboxAccount
+
+    before = dict(host.configs["alpha_1510"])
     status, body = call(
-        app, host, "bind_account_route", "res1_1510", {"label": "alpha_a_1510", "capital": 500000}
+        app, host, "bind_account_route", "alpha_1510", {"label": "alpha_a_1510", "capital": 500000}
     )
-    assert status == 409 and "already named" in body["message"]
-    status, _ = call(
-        app, host, "bind_account_route", "res1_1510", {"label": "res1_1510", "capital": 5000}
-    )
-    assert status == 400, "below the minimum capital"
+    assert status == 410
+    assert body["message"] == host.module.ACCOUNT_RETIRED
+    assert "Run" in body["message"]
+    assert host.configs["alpha_1510"] == before, "the strategy was changed"
+    assert SandboxAccount.query.filter_by(owner=host.owner).count() == 0, "an account was opened"
 
 
 def test_a_bound_strategy_stays_in_the_sandbox_with_its_account(app, host, monkeypatch):
@@ -259,10 +268,6 @@ def test_a_bound_strategy_stays_in_the_sandbox_with_its_account(app, host, monke
     assert status == 409 and body["error_code"] == "ACCOUNT_BOUND"
     status, body = call(app, host, "delete_strategy", "alpha_1510")
     assert status == 409 and body["error_code"] == "ACCOUNT_OPEN"
-    status, _ = call(
-        app, host, "bind_account_route", "alpha_1510", {"label": "again", "capital": 500000}
-    )
-    assert status == 409, "a second account"
 
     host.configs["alpha_1510"]["is_running"] = True
     for view, body in (
@@ -523,44 +528,7 @@ def test_an_account_status_this_version_does_not_know_is_unavailable_not_closed(
     db_session.commit()
 
 
-# ---------------------------------------------------------------- binding from the main book
-
-
-@pytest.mark.parametrize(
-    "positions, orders",
-    [
-        ([{"symbol": "RELIANCE"}], []),
-        ([], [{"symbol": "SBIN", "orderid": "1", "exchange": "NSE", "status": "open"}]),
-    ],
-)
-def test_PLANTED_binding_is_refused_while_the_main_book_holds_anything(
-    app, host, monkeypatch, positions, orders
-):
-    from database.sandbox_db import SandboxAccount
-
-    monkeypatch.setattr(
-        "services.research_hosted_service.open_sandbox_positions", lambda sid, owner: positions
-    )
-    monkeypatch.setattr(
-        "services.research_hosted_service.open_sandbox_orders", lambda sid, owner: orders
-    )
-    status, body = call(
-        app, host, "bind_account_route", "alpha_1510", {"label": "alpha_a_1510", "capital": 500000}
-    )
-    assert status == 409 and body["error_code"] == "MAIN_BOOK_NOT_FLAT"
-    assert "account_token" not in host.configs["alpha_1510"]
-    assert SandboxAccount.query.filter_by(owner=host.owner).count() == 0, "an account was opened"
-
-
-def test_binding_is_refused_when_the_main_book_cannot_be_read(app, host, monkeypatch):
-    def unreadable(sid, owner):
-        raise RuntimeError("database is locked")
-
-    monkeypatch.setattr("services.research_hosted_service.open_sandbox_positions", unreadable)
-    status, _ = call(
-        app, host, "bind_account_route", "alpha_1510", {"label": "alpha_a_1510", "capital": 500000}
-    )
-    assert status == 503 and "account_token" not in host.configs["alpha_1510"]
+# ---------------------------------------------------------------- the main book
 
 
 def test_resting_orders_are_found_by_the_strategys_order_names(owner, monkeypatch):
@@ -605,10 +573,6 @@ def test_PLANTED_an_unavailable_account_is_never_read_as_closed(app, host, monke
         app, host, "set_settings_route", "alpha_1510", {"env": {"ALGO_SHADOW": "0"}}
     )
     assert status == 503 and "turned off" in body["message"]
-    status, _ = call(
-        app, host, "bind_account_route", "alpha_1510", {"label": "second", "capital": 500000}
-    )
-    assert status == 503, "a second account would lose track of the first"
     config = host.configs["alpha_1510"]
     key, refusal = host.module._strategy_api_key(
         "alpha_1510", config, host.module.Path(config["file_path"])

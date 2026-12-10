@@ -1,8 +1,8 @@
 """
 Runs: each Python strategy that trades a Sandbox account of its own, as the Runs pages show it.
 
-A run is a strategy bound to an account (blueprints/python_strategy.py, POST
-/python/account/<id>). This module only reads. Every number comes from the
+A run is a strategy bound to an account (blueprints/python_strategy.py; opened
+before Runs, as no new one can be now). This module only reads. Every number comes from the
 account's own rows, read on the server by its principal, so no page ever holds
 the account's key: the owner never has one, and these pages must not hand one
 out.
