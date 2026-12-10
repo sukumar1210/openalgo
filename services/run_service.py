@@ -905,7 +905,9 @@ def _enter_members(run, version, day: date) -> None:
             session.commit()
         session.refresh(run)
         if run.status != "active":
-            _stop_members(run)  # held while it was letting them in: hold every one again
+            # Held while it was letting them in: hold every one again, and name
+            # any that will not stop, as the action that held them would.
+            _hold(run, "stop" if run.status == "stopped" else "pause")
             return
         seats = {member.seat for member in members}
         for host_id, config in host.run_member_entries(run.id):
@@ -1128,21 +1130,26 @@ def start(run_id: int, owner: str) -> dict:
         raise RunError("Runs need Sandbox accounts. Set SANDBOX_ACCOUNTS_ENABLED to true.")
     session = _session()
     run = _run(run_id, owner)
-    if run.status == "active":
-        return get(run.id, owner)
-    if run.status == "stopped":
-        raise RunError("This Run has stopped. Start a new one instead.")
-    run.status = "active"
-    _event(run.id, "started")
-    session.commit()
-    ensure_running()
-    now = datetime.now(IST)
-    if (now.hour, now.minute) < CLOSE_TIME:
-        opened = open_day(run.id, now.date())
-        version = version_in_force(run.id, now.date())
-        # Resumed after a Pause: the day was recorded earlier, so this lets the members in.
-        if opened is DayOpen.ALREADY and version is not None and version.execution == DIRECT:
-            _enter_members(run, version, now.date())
+    # Under the Run's member lock and read again inside it: a Stop or Kill switch
+    # that lands while this Start is under way must not be undone by a status
+    # this Start read before it.
+    with _member_locks.hold(run.id):
+        session.refresh(run)
+        if run.status == "active":
+            return get(run.id, owner)
+        if run.status == "stopped":
+            raise RunError("This Run has stopped. Start a new one instead.")
+        run.status = "active"
+        _event(run.id, "started")
+        session.commit()
+        ensure_running()
+        now = datetime.now(IST)
+        if (now.hour, now.minute) < CLOSE_TIME:
+            opened = open_day(run.id, now.date())
+            version = version_in_force(run.id, now.date())
+            # Resumed after a Pause: the day was recorded earlier, so this lets the members in.
+            if opened is DayOpen.ALREADY and version is not None and version.execution == DIRECT:
+                _enter_members(run, version, now.date())
     return get(run.id, owner)
 
 

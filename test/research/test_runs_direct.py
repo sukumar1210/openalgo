@@ -845,3 +845,76 @@ def test_a_missing_holiday_calendar_is_said_loudly(world, monkeypatch):
     assert len(warned) == 1 and warned[0][1] == 2027
     run_service._calendar_warning(date(2026, 12, 2))
     assert len(warned) == 2  # and again the next day
+
+
+def test_a_stop_landing_during_a_start_is_not_undone(world, monkeypatch):
+    """Two requests on two real threads: a Start under way, and a Stop that lands meanwhile.
+
+    The Start is held just after it decided to start and before it saved that.
+    Without the Run's lock the Stop finishes in that gap, and the Start then
+    saves the stale "active" and lets every member in again under a stopped Run.
+    """
+    import threading
+
+    from database import research_db as rdb
+    from services import run_service
+
+    run = _start(world, _create(world), monkeypatch)
+    run_service.pause(run["id"], world.owner)
+    real_event = run_service._event
+    deciding, stopped = threading.Event(), threading.Event()
+
+    def event(run_id, kind, **detail):
+        real_event(run_id, kind, **detail)
+        if kind == "started" and threading.current_thread() is not threading.main_thread():
+            deciding.set()
+            stopped.wait(2)  # under the lock the Stop cannot finish: this times out
+
+    monkeypatch.setattr(run_service, "_event", event)
+    errors = []
+
+    def starter():
+        try:
+            run_service.start(run["id"], world.owner)
+        except Exception as error:  # noqa: BLE001 - reported below
+            errors.append(error)
+        finally:
+            rdb.db_session.remove()
+
+    def stopper():
+        deciding.wait(5)
+        try:
+            run_service.stop(run["id"], world.owner)
+        except Exception as error:  # noqa: BLE001 - reported below
+            errors.append(error)
+        finally:
+            stopped.set()
+            rdb.db_session.remove()
+
+    threads = [threading.Thread(target=starter), threading.Thread(target=stopper)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(20)
+    assert errors == []
+    rdb.db_session.expire_all()
+    assert run_service.get(run["id"], world.owner)["status"] == "stopped"
+    assert all(entry["run_day"] is None for entry in world.host.entries.values())
+
+
+def test_a_member_still_running_after_the_hold_at_the_end_of_the_open_is_named(world, monkeypatch):
+    from services import run_service
+
+    class Everyone:
+        def __contains__(self, _host_id):
+            return True
+
+    run = _create(world)
+    world.host.stop_result = (False, "Strategy did not exit")
+    world.host.alive = Everyone()
+    _act_during_the_first_add(
+        world, monkeypatch, lambda run_id: run_service.pause(run_id, world.owner)
+    )
+    _start(world, run, monkeypatch)
+    events = _events(run["id"], "member_did_not_stop")
+    assert [(e["label"], e["action"]) for e in events] == [("Alpha", "pause")]
