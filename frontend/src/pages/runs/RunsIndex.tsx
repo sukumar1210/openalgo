@@ -1,19 +1,13 @@
 // pages/runs/RunsIndex.tsx
-// Every Run at a glance: how each is set up, its capital and its day so far,
-// and the sources trading for them. A Run trades in Sandbox accounts of its
-// own; nothing here reaches the broker.
+// Every Run at a glance, the top of /runs: how each trades, what it started
+// with and is worth now, its day and its total, what it holds, its Health,
+// and the sources trading for copied Runs. A Run trades in Sandbox accounts of
+// its own; nothing here reaches the broker.
 
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import {
-  getPagePreferences,
-  getSources,
-  listRuns,
-  MODE_LABEL,
-  POLICY_LABEL,
-  runKeys,
-} from '@/api/runs'
+import { getPagePreferences, getSources, listRuns, MODE_LABEL, runKeys } from '@/api/runs'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -25,18 +19,18 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
-import {
-  firstDay,
-  Kpi,
-  netSinceStart,
-  RunsNav,
-  runToday,
-  StatusBadge,
-  tone,
-  useMoney,
-} from './shared'
+import { firstDay, Kpi, runToday, StatusBadge, tone, useMoney } from './shared'
 
-export default function RunsIndex() {
+const HEALTH_WORD = { healthy: 'Healthy', warning: 'Warning', fault: 'Fault', unknown: 'Unknown' }
+const HEALTH_TONE = {
+  healthy: 'text-green-600 dark:text-green-500',
+  warning: 'text-amber-600 dark:text-amber-500',
+  fault: 'text-red-600 dark:text-red-500',
+  unknown: 'text-muted-foreground',
+}
+
+/** Every Run, direct and copied, one row each, with the overview copied Runs had of their own. */
+export function RunsList() {
   const money = useMoney()
   const navigate = useNavigate()
   const [chosen, setChosen] = useState<number[]>([])
@@ -47,25 +41,16 @@ export default function RunsIndex() {
 
   const rows = runs.data ?? []
   const active = rows.filter((r) => r.status === 'active')
-  const today = active.map(runToday)
-  const netToday = today.reduce((t, d) => t + (d.net ?? 0), 0)
-  const capitalToday = today.reduce((t, d) => t + d.capital, 0)
+  const netToday = active.reduce((t, r) => t + (r.money?.today.net ?? 0), 0)
+  const capitalNow = active.reduce((t, r) => t + (r.money?.equity ?? 0), 0)
   const running = (sources.data ?? []).filter((s) => s.status === 'active')
 
   const toggle = (id: number) =>
     setChosen((ids) => (ids.includes(id) ? ids.filter((i) => i !== id) : [...ids, id]))
 
   return (
-    <div className="container mx-auto space-y-6 px-4 py-6">
-      <RunsNav />
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Scenarios</h1>
-          <p className="text-muted-foreground">
-            Each scenario (a Run) trades some of your Python strategies together, copied into
-            Sandbox accounts of its own. Nothing here reaches your broker.
-          </p>
-        </div>
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-end gap-3">
         <div className="flex gap-2">
           <Button
             variant="outline"
@@ -87,7 +72,7 @@ export default function RunsIndex() {
           value={money(netToday)}
           className={tone(netToday)}
         />
-        <Kpi label="Capital in Runs today" value={money(capitalToday)} />
+        <Kpi label="Capital in Runs now" value={money(capitalNow)} />
         <Kpi
           label="Strategies running for Runs"
           value={running.length}
@@ -123,19 +108,23 @@ export default function RunsIndex() {
                     <span className="sr-only">Compare</span>
                   </TableHead>
                   <TableHead>Run</TableHead>
+                  <TableHead>Trading</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead>Mode and policy</TableHead>
-                  <TableHead>Strategies</TableHead>
-                  <TableHead className="text-right">Capital today</TableHead>
+                  <TableHead className="text-right">Initial capital</TableHead>
+                  <TableHead className="text-right">Current capital</TableHead>
                   <TableHead className="text-right">Net today</TableHead>
-                  <TableHead className="text-right">Net since start</TableHead>
+                  <TableHead className="text-right">Net in all</TableHead>
+                  <TableHead className="text-right">Open positions</TableHead>
+                  <TableHead>Health</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {rows.map((run) => {
                   const day = runToday(run)
-                  const since = netSinceStart(run)
                   const start = firstDay(run)
+                  const m = run.money
+                  const gross = (part?: { gross: number; charges: number }) =>
+                    part ? `Gross ${money(part.gross)}, charges ${money(part.charges)}` : undefined
                   return (
                     <TableRow key={run.id}>
                       <TableCell>
@@ -152,7 +141,7 @@ export default function RunsIndex() {
                           {run.name}
                         </Link>
                         <div className="text-xs text-muted-foreground">
-                          {money(run.version.capital)}
+                          {run.version.members.map((x) => x.label).join(', ')}
                           {start
                             ? ` · since ${start}`
                             : run.status === 'draft'
@@ -168,18 +157,33 @@ export default function RunsIndex() {
                           </div>
                         )}
                       </TableCell>
-                      <TableCell className="whitespace-nowrap">
-                        {MODE_LABEL[run.version.mode]} · {POLICY_LABEL[run.version.policy]}
-                      </TableCell>
-                      <TableCell>{run.version.members.map((m) => m.label).join(', ')}</TableCell>
                       <TableCell className="text-right tabular-nums">
-                        {run.status === 'draft' ? '-' : money(day.capital)}
+                        {m && run.status !== 'draft' ? money(m.initial_capital) : '-'}
                       </TableCell>
-                      <TableCell className={cn('text-right tabular-nums', tone(day.net))}>
-                        {day.net == null ? '-' : money(day.net)}
+                      <TableCell className="text-right tabular-nums">
+                        {m && run.status !== 'draft' ? money(m.equity) : '-'}
                       </TableCell>
-                      <TableCell className={cn('text-right tabular-nums', tone(since))}>
-                        {since == null ? '-' : money(since)}
+                      <TableCell
+                        className={cn('text-right tabular-nums', tone(m?.today.net))}
+                        title={gross(m?.today)}
+                      >
+                        {m && run.status !== 'draft' ? money(m.today.net) : '-'}
+                      </TableCell>
+                      <TableCell
+                        className={cn('text-right tabular-nums', tone(m?.total.net))}
+                        title={gross(m?.total)}
+                      >
+                        {m && run.status !== 'draft' ? money(m.total.net) : '-'}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {run.open_positions ?? '-'}
+                      </TableCell>
+                      <TableCell className={run.health ? HEALTH_TONE[run.health] : ''}>
+                        {run.health ? HEALTH_WORD[run.health] : ''}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        {run.version.execution === 'direct' ? 'Direct' : 'Copied'} ·{' '}
+                        {MODE_LABEL[run.version.mode]}
                       </TableCell>
                     </TableRow>
                   )

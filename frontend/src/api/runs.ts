@@ -160,6 +160,45 @@ export interface Run {
   events?: RunEvent[]
   /** After Pause, Kill switch or Stop on a direct Run: the strategies whose process did not stop. */
   did_not_stop?: string[]
+  /** Its money over every account it opened (services/run_service._run_money). */
+  money?: RunMoney
+  /** On /runs: how many positions its accounts hold, and its launchers' worst Health. */
+  open_positions?: number
+  health?: RuntimeStatus['state'] | null
+  /** A Shared direct Run's figures by strategy, and what no strategy's name claims. */
+  split?: RunSplit | null
+}
+
+export interface MoneyParts {
+  gross: number
+  charges: number
+  net: number
+}
+
+export interface RunMoney {
+  initial_capital: number
+  equity: number
+  cash: number
+  margin_used: number
+  unrealized: number
+  today: MoneyParts
+  total: MoneyParts
+}
+
+export interface SplitPosition {
+  symbol: string
+  exchange: string
+  product: string
+  quantity: number
+}
+
+export interface RunSplit {
+  today: {
+    members: (MoneyParts & { label: string; positions: SplitPosition[]; fills: number })[]
+    not_attributed: MoneyParts & { positions: SplitPosition[]; fills: number }
+    flagged: string[]
+  } | null
+  days: { date: string; members: (MoneyParts & { label: string })[]; not_attributed: MoneyParts }[]
 }
 
 export interface MemberInput {
@@ -526,7 +565,6 @@ export interface RunsOverview {
     trades_today: number
   } | null
   unavailable: { id: string; name: string; message?: string }[]
-  without_account: { id: string; name: string }[]
   closed_accounts: {
     label: string
     opened: string | null
@@ -601,15 +639,7 @@ interface StrategyRunBase extends StrategyRunIdentity {
 
 export type StrategyRunPage =
   | (StrategyRunBase & { account_state: 'unavailable'; message: string })
-  | (StrategyRunBase & {
-      account_state: 'none'
-      before_opening: {
-        stopped: boolean
-        main_book_readable: boolean
-        held: string[]
-        resting: string[]
-      }
-    })
+  | (StrategyRunBase & { account_state: 'none' })
   | (StrategyRunRow &
       StrategyRunBase & {
         account_state: 'open'

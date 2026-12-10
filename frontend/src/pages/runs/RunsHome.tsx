@@ -10,7 +10,6 @@ import { Link, useNavigate } from 'react-router'
 import { getRunsOverview, runKeys, type StrategyRunRow } from '@/api/runs'
 import { PortfolioLineChart } from '@/components/portfolio/PortfolioLineChart'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   Table,
@@ -23,6 +22,7 @@ import {
 } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
 import { COLORS } from './PnlReport'
+import { RunsList } from './RunsIndex'
 import {
   Kpi,
   LastSessionText,
@@ -113,6 +113,12 @@ export default function RunsHome() {
       desc: s.key === key ? !s.desc : COLUMNS.find((c) => c.key === key)!.numeric,
     }))
 
+  // Retired: shown only while a strategy still trades, or traded, an account of its own.
+  // Shown while any exist, and when they could not be read: an error is never hidden.
+  const strategyAccounts =
+    overview.isError ||
+    (!!data && data.runs.length + data.unavailable.length + data.closed_accounts.length > 0)
+
   const curves = rows.map((r, i) => ({
     name: r.account.label,
     color: COLORS[i % COLORS.length],
@@ -129,17 +135,24 @@ export default function RunsHome() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Runs</h1>
           <p className="text-muted-foreground">
-            Each row is a Python strategy trading a Sandbox account of its own. Nothing here reaches
-            your broker. Choose a row to open the run.
+            Every Run, Direct and Copied, trading Sandbox accounts and money of its own. Nothing
+            here reaches your broker.
           </p>
         </div>
-        {(data?.without_account.length ?? 0) > 0 && (
-          <Button asChild variant="outline">
-            <a href="#without-account">Open an account for a strategy</a>
-          </Button>
-        )}
       </div>
 
+      <RunsList />
+
+      {strategyAccounts && (
+        <h2 className="pt-4 text-xl font-semibold tracking-tight">Strategy accounts</h2>
+      )}
+      {strategyAccounts && (
+        <p className="text-sm text-muted-foreground">
+          Strategies still trading a Sandbox account of their own, from before Runs. They keep
+          adding money, taking it out and closing until each account is closed; a Run is how a
+          strategy gets capital of its own now.
+        </p>
+      )}
       {data && data.runs.length > 0 && (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Kpi label="Runs" value={data.runs.length} />
@@ -163,159 +176,167 @@ export default function RunsHome() {
         </div>
       )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Runs</CardTitle>
-          <CardDescription>
-            Gross is what the trades made, charges what the account paid on its fills, net is gross
-            less charges. Today and the totals both include the open P&L of what each holds now.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="overflow-x-auto">
-          {overview.isLoading ? (
-            <p className="text-sm text-muted-foreground">Loading your runs...</p>
-          ) : !data ? (
-            <p className="text-sm text-destructive">
-              Your runs could not be read just now. Refresh the page to try again.
-            </p>
-          ) : data.runs.length === 0 ? (
-            <div className="py-8 text-center">
-              <p className="text-muted-foreground">
-                No strategy trades an account of its own yet. Open one for a strategy below; it then
-                trades only that account, in the Sandbox.
+      {strategyAccounts && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Each strategy's own account</CardTitle>
+            <CardDescription>
+              Gross is what the trades made, charges what the account paid on its fills, net is
+              gross less charges. Today and the totals both include the open P&L of what each holds
+              now.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="overflow-x-auto">
+            {overview.isLoading ? (
+              <p className="text-sm text-muted-foreground">Loading your runs...</p>
+            ) : !data ? (
+              <p className="text-sm text-destructive">
+                Your strategy accounts could not be read just now. Refresh the page to try again.
               </p>
-            </div>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  {COLUMNS.map((c) => (
-                    <TableHead
-                      key={c.key}
-                      className={cn(c.numeric && 'text-right')}
-                      aria-sort={
-                        sort.key === c.key ? (sort.desc ? 'descending' : 'ascending') : 'none'
-                      }
+            ) : data.runs.length === 0 ? (
+              <div className="py-8 text-center">
+                <p className="text-muted-foreground">
+                  No strategy trades an account of its own now.
+                </p>
+              </div>
+            ) : (
+              <Table aria-label="Strategy accounts">
+                <TableHeader>
+                  <TableRow>
+                    {COLUMNS.map((c) => (
+                      <TableHead
+                        key={c.key}
+                        className={cn(c.numeric && 'text-right')}
+                        aria-sort={
+                          sort.key === c.key ? (sort.desc ? 'descending' : 'ascending') : 'none'
+                        }
+                      >
+                        <button
+                          type="button"
+                          className="font-medium hover:text-foreground"
+                          onClick={() => sortBy(c.key)}
+                        >
+                          {c.label}
+                          {sort.key === c.key ? (sort.desc ? ' (high first)' : ' (low first)') : ''}
+                        </button>
+                      </TableHead>
+                    ))}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {rows.map((r) => (
+                    <TableRow
+                      key={r.id}
+                      className="cursor-pointer"
+                      onClick={() => navigate(runPath(r.id))}
                     >
-                      <button
-                        type="button"
-                        className="font-medium hover:text-foreground"
-                        onClick={() => sortBy(c.key)}
-                      >
-                        {c.label}
-                        {sort.key === c.key ? (sort.desc ? ' (high first)' : ' (low first)') : ''}
-                      </button>
-                    </TableHead>
+                      <TableCell>
+                        <Link
+                          to={runPath(r.id)}
+                          className="font-medium hover:underline"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {r.account.label}
+                        </Link>
+                        <div className="text-xs text-muted-foreground">
+                          {r.name}
+                          {!r.account.charges && ' (fills not charged)'}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <StrategyStatusBadge status={r.status} message={r.status_message} />
+                      </TableCell>
+                      <Num value={money(r.money.capital)} />
+                      <Num value={money(r.money.equity)} />
+                      <Num
+                        value={money(r.money.today.gross)}
+                        className={tone(r.money.today.gross)}
+                      />
+                      <Num value={money(r.money.today.charges)} />
+                      <Num
+                        value={money(r.money.today.net)}
+                        className={cn('font-semibold', tone(r.money.today.net))}
+                      />
+                      <Num
+                        value={money(r.money.total.gross)}
+                        className={tone(r.money.total.gross)}
+                      />
+                      <Num value={money(r.money.total.charges)} />
+                      <Num
+                        value={money(r.money.total.net)}
+                        className={cn('font-semibold', tone(r.money.total.net))}
+                      />
+                      <TableCell className="text-right">
+                        <Link
+                          to={runPath(r.id, 'positions')}
+                          className="tabular-nums text-primary hover:underline"
+                          aria-label={`${r.open_positions} open positions of ${r.account.label}`}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {r.open_positions}
+                        </Link>
+                      </TableCell>
+                      <Num value={r.trades_today} />
+                      <TableCell className="min-w-56 text-sm">
+                        <LastSessionText last={r.last_session} />
+                      </TableCell>
+                    </TableRow>
                   ))}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rows.map((r) => (
-                  <TableRow
-                    key={r.id}
-                    className="cursor-pointer"
-                    onClick={() => navigate(runPath(r.id))}
-                  >
-                    <TableCell>
-                      <Link
-                        to={runPath(r.id)}
-                        className="font-medium hover:underline"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {r.account.label}
-                      </Link>
-                      <div className="text-xs text-muted-foreground">
-                        {r.name}
-                        {!r.account.charges && ' (fills not charged)'}
-                      </div>
+                </TableBody>
+                <TableFooter>
+                  <TableRow>
+                    <TableCell colSpan={2} className="font-medium">
+                      Totals
                     </TableCell>
-                    <TableCell>
-                      <StrategyStatusBadge status={r.status} message={r.status_message} />
-                    </TableCell>
-                    <Num value={money(r.money.capital)} />
-                    <Num value={money(r.money.equity)} />
-                    <Num value={money(r.money.today.gross)} className={tone(r.money.today.gross)} />
-                    <Num value={money(r.money.today.charges)} />
+                    <Num value={money(data.totals.capital)} />
+                    <Num value={money(data.totals.equity)} />
                     <Num
-                      value={money(r.money.today.net)}
-                      className={cn('font-semibold', tone(r.money.today.net))}
+                      value={money(data.totals.today.gross)}
+                      className={tone(data.totals.today.gross)}
                     />
-                    <Num value={money(r.money.total.gross)} className={tone(r.money.total.gross)} />
-                    <Num value={money(r.money.total.charges)} />
+                    <Num value={money(data.totals.today.charges)} />
                     <Num
-                      value={money(r.money.total.net)}
-                      className={cn('font-semibold', tone(r.money.total.net))}
+                      value={money(data.totals.today.net)}
+                      className={tone(data.totals.today.net)}
                     />
-                    <TableCell className="text-right">
-                      <Link
-                        to={runPath(r.id, 'positions')}
-                        className="tabular-nums text-primary hover:underline"
-                        aria-label={`${r.open_positions} open positions of ${r.account.label}`}
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {r.open_positions}
-                      </Link>
-                    </TableCell>
-                    <Num value={r.trades_today} />
-                    <TableCell className="min-w-56 text-sm">
-                      <LastSessionText last={r.last_session} />
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-              <TableFooter>
-                <TableRow>
-                  <TableCell colSpan={2} className="font-medium">
-                    Totals
-                  </TableCell>
-                  <Num value={money(data.totals.capital)} />
-                  <Num value={money(data.totals.equity)} />
-                  <Num
-                    value={money(data.totals.today.gross)}
-                    className={tone(data.totals.today.gross)}
-                  />
-                  <Num value={money(data.totals.today.charges)} />
-                  <Num
-                    value={money(data.totals.today.net)}
-                    className={tone(data.totals.today.net)}
-                  />
-                  <Num
-                    value={money(data.totals.total.gross)}
-                    className={tone(data.totals.total.gross)}
-                  />
-                  <Num value={money(data.totals.total.charges)} />
-                  <Num
-                    value={money(data.totals.total.net)}
-                    className={tone(data.totals.total.net)}
-                  />
-                  <Num value={data.totals.open_positions} />
-                  <Num value={data.totals.trades_today} />
-                  <TableCell />
-                </TableRow>
-                {data.main_book && (
-                  <TableRow className="text-muted-foreground">
-                    <TableCell colSpan={2}>
-                      Main Sandbox book, for comparison
-                      <div className="text-xs">Strategies without an account; never charged</div>
-                    </TableCell>
-                    <Num value={money(data.main_book.capital)} />
-                    <Num value={money(data.main_book.equity)} />
-                    <Num value={money(data.main_book.today)} />
-                    <Num value={money(0)} />
-                    <Num value={money(data.main_book.today)} />
-                    <Num value={money(data.main_book.total)} />
-                    <Num value={money(0)} />
-                    <Num value={money(data.main_book.total)} />
-                    <TableCell />
-                    <Num value={data.main_book.trades_today} />
+                    <Num
+                      value={money(data.totals.total.gross)}
+                      className={tone(data.totals.total.gross)}
+                    />
+                    <Num value={money(data.totals.total.charges)} />
+                    <Num
+                      value={money(data.totals.total.net)}
+                      className={tone(data.totals.total.net)}
+                    />
+                    <Num value={data.totals.open_positions} />
+                    <Num value={data.totals.trades_today} />
                     <TableCell />
                   </TableRow>
-                )}
-              </TableFooter>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+                  {data.main_book && (
+                    <TableRow className="text-muted-foreground">
+                      <TableCell colSpan={2}>
+                        Main Sandbox book, for comparison
+                        <div className="text-xs">Strategies without an account; never charged</div>
+                      </TableCell>
+                      <Num value={money(data.main_book.capital)} />
+                      <Num value={money(data.main_book.equity)} />
+                      <Num value={money(data.main_book.today)} />
+                      <Num value={money(0)} />
+                      <Num value={money(data.main_book.today)} />
+                      <Num value={money(data.main_book.total)} />
+                      <Num value={money(0)} />
+                      <Num value={money(data.main_book.total)} />
+                      <TableCell />
+                      <Num value={data.main_book.trades_today} />
+                      <TableCell />
+                    </TableRow>
+                  )}
+                </TableFooter>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {curves.some((c) => c.data.length > 0) && (
         <Card>
@@ -336,7 +357,7 @@ export default function RunsHome() {
       {(data?.unavailable.length ?? 0) > 0 && (
         <Card>
           <CardHeader>
-            <CardTitle>Runs that could not be read</CardTitle>
+            <CardTitle>Strategy accounts that could not be read</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 text-sm">
             {data!.unavailable.map((u) => (
@@ -346,25 +367,6 @@ export default function RunsHome() {
                 </Link>
                 : {u.message ?? 'its account could not be read just now. Refresh in a minute.'}
               </p>
-            ))}
-          </CardContent>
-        </Card>
-      )}
-
-      {data && data.without_account.length > 0 && (
-        <Card id="without-account">
-          <CardHeader>
-            <CardTitle>Strategies without an account of their own</CardTitle>
-            <CardDescription>
-              These trade the main Sandbox book, where two strategies holding the same stock net
-              into one position. Open one to see what opening an account needs.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-wrap gap-2">
-            {data.without_account.map((s) => (
-              <Button key={s.id} asChild variant="outline" size="sm">
-                <Link to={runPath(s.id)}>{s.name}: open an account</Link>
-              </Button>
             ))}
           </CardContent>
         </Card>

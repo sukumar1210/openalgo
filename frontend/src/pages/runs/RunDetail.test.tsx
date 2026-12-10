@@ -2,9 +2,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { actOnRun, getPagePreferences, getRun, type Run } from '@/api/runs'
+import { actOnRun, getRun, type Run } from '@/api/runs'
 import RunDetail from './RunDetail'
-import RunsIndex from './RunsIndex'
 
 vi.mock('./PnlReport', () => ({ PnlReport: () => <p>report</p>, COLORS: ['#000'] }))
 vi.mock('./BacktestPanel', () => ({ BacktestPanel: () => <p>backtests</p> }))
@@ -180,7 +179,6 @@ function renderAt(path: string) {
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter initialEntries={[path]}>
         <Routes>
-          <Route path="/runs/scenarios" element={<RunsIndex />} />
           <Route path="/runs/:runId" element={<RunDetail />} />
           <Route path="/runs/compare" element={<p>Compare page</p>} />
         </Routes>
@@ -246,6 +244,50 @@ describe('RunDetail, direct', { timeout: 15_000 }, () => {
     expect(screen.getByText('ALGO_PAPER_RUN=res1')).toBeInTheDocument()
   })
 
+  it("shows its capital, and splits a Shared Run's day by strategy", async () => {
+    const real = vi.mocked(getRun).getMockImplementation()
+    const shared = directRun()
+    vi.mocked(getRun).mockImplementation(async () => ({
+      ...shared,
+      version: { ...shared.version, mode: 'shared' },
+      money: {
+        initial_capital: 1000000,
+        equity: 1000125,
+        cash: 1000125,
+        margin_used: 0,
+        unrealized: 0,
+        today: { gross: 130, charges: 5, net: 125 },
+        total: { gross: 130, charges: 5, net: 125 },
+      },
+      split: {
+        today: {
+          members: [{ label: 'A', gross: 100, charges: 5, net: 95, positions: [], fills: 2 }],
+          not_attributed: {
+            gross: 30,
+            charges: 0,
+            net: 30,
+            positions: [{ symbol: 'SBIN', exchange: 'NSE', product: 'MIS', quantity: 5 }],
+            fills: 2,
+          },
+          flagged: ['B'],
+        },
+        days: [],
+      },
+    }))
+    onTestFinished(() => {
+      if (real) vi.mocked(getRun).mockImplementation(real)
+    })
+    renderAt('/runs/9')
+    const table = await screen.findByRole('table', { name: 'Today by strategy' })
+    expect(within(table).getByRole('row', { name: /^A/ })).toBeInTheDocument()
+    expect(within(table).getByRole('row', { name: /^Not attributed/ })).toHaveTextContent('SBIN +5')
+    expect(
+      screen.getByText(/B ran today, but none of today's trades carry its name/)
+    ).toBeInTheDocument()
+    expect(screen.getByText('Initial capital').parentElement).toHaveTextContent('10,00,000')
+    expect(screen.getByText('Current capital').parentElement).toHaveTextContent('10,00,125')
+  })
+
   it('asks before Pause, and names a strategy that did not stop', async () => {
     // No event yet: the sentence can only come from the answer to Pause.
     const real = vi.mocked(getRun).getMockImplementation()
@@ -268,31 +310,5 @@ describe('RunDetail, direct', { timeout: 15_000 }, () => {
     expect(
       await screen.findAllByText(/res1 did not stop when asked and is still trading/)
     ).not.toHaveLength(0)
-  })
-})
-
-describe('RunsIndex', { timeout: 15_000 }, () => {
-  it('compares the Runs ticked, two or more', async () => {
-    renderAt('/runs/scenarios')
-    const compare = await screen.findByRole('button', { name: 'Compare selected' })
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Compare Trial' }))
-    expect(compare).toBeDisabled()
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Compare Trial two' }))
-    fireEvent.click(compare)
-    expect(await screen.findByText('Compare page')).toBeInTheDocument()
-  })
-
-  it('offers the P&L page only while it is shown', async () => {
-    const first = renderAt('/runs/scenarios')
-    expect(await screen.findByRole('link', { name: 'Open P&L' })).toBeInTheDocument()
-    first.unmount()
-    vi.mocked(getPagePreferences).mockResolvedValue({ pnl_hidden: [], pnl_page_hidden: true })
-    renderAt('/runs/scenarios')
-    await screen.findByRole('checkbox', { name: 'Compare Trial' })
-    await waitFor(() =>
-      expect(screen.queryByRole('link', { name: 'Open P&L' })).not.toBeInTheDocument()
-    )
-    expect(screen.queryByText(/on the P&L page/)).not.toBeInTheDocument()
-    vi.mocked(getPagePreferences).mockResolvedValue({ pnl_hidden: [], pnl_page_hidden: false })
   })
 })

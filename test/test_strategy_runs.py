@@ -88,7 +88,7 @@ def test_PLANTED_each_run_reads_only_its_own_account(app, host, market, runs):
     seen = runs.overview(host.owner)
     by_id = {row["id"]: row for row in seen["runs"]}
     assert set(by_id) == {"alpha_1510", "res1_1510"}
-    assert [s["id"] for s in seen["without_account"]] == ["plain"]
+    assert "without_account" not in seen  # strategy accounts are retired: no Open account
 
     alpha, res1 = by_id["alpha_1510"], by_id["res1_1510"]
     charged = float(accounts.day_charges(a, datetime.now(IST).date()))
@@ -164,7 +164,7 @@ def test_PLANTED_a_strategy_of_another_owner_is_not_found(app, host, market, run
     host.configs["plain"]["user_id"] = "somebody-else"
     with pytest.raises(RunError, match="does not exist"):
         runs.run(host.owner, "plain")
-    assert "plain" not in {s["id"] for s in runs.overview(host.owner)["without_account"]}
+    assert "plain" not in {row["id"] for row in runs.overview(host.owner)["runs"]}
 
 
 # ---------------------------------------------------------------- one run
@@ -199,22 +199,11 @@ def test_a_runs_page_holds_its_own_positions_orders_trades_and_settings(
     assert [e["kind"] for e in page["events"]] == ["open"]  # uncharged: no charge events
 
 
-def test_a_strategy_without_an_account_shows_what_opening_one_needs(host, runs, monkeypatch):
-    monkeypatch.setattr(
-        "services.research_hosted_service.open_sandbox_positions",
-        lambda sid, owner: [{"symbol": "SBIN", "quantity": 5}],
-    )
-    host.configs["plain"]["is_running"] = True
-
+def test_a_strategy_without_an_account_offers_no_account_to_open(host, runs):
+    """Strategy accounts are retired: a Run gives a strategy capital of its own."""
     page = runs.run(host.owner, "plain")
-
     assert page["account_state"] == "none"
-    assert page["before_opening"] == {
-        "stopped": False,
-        "main_book_readable": True,
-        "held": ["SBIN"],
-        "resting": [],
-    }
+    assert "before_opening" not in page
 
 
 def test_trade_history_comes_a_page_at_a_time_newest_first(app, host, market, runs, monkeypatch):
@@ -277,6 +266,10 @@ def test_how_the_last_session_ended(config, ended):
             "not_scheduled",
         ),
         ({"is_scheduled": False, "schedule_days": ["tue"]}, "not_scheduled"),
+        (  # a new upload, saved stopped: nothing starts it, so no session was missed
+            {"is_scheduled": True, "schedule_days": ["tue"], "manually_stopped": True},
+            "not_scheduled",
+        ),
         (  # started before midnight with no stop, still running
             {
                 "is_running": True,

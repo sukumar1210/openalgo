@@ -115,67 +115,24 @@ export default function StrategyRun() {
         <>
           <Card>
             <CardHeader>
-              <CardTitle>No account of its own yet</CardTitle>
+              <CardTitle>No account of its own</CardTitle>
               <CardDescription>
-                It trades the main Sandbox book. Before an account can be opened:
+                It trades the main Sandbox book. To trade this strategy with capital of its own, add
+                it to a Run.
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <ul className="space-y-1 text-sm">
-                <Check ok={run.before_opening.stopped}>
-                  {run.before_opening.stopped
-                    ? 'It is stopped.'
-                    : 'Stop the strategy first: it is running.'}
-                </Check>
-                <Check
-                  ok={run.before_opening.main_book_readable && run.before_opening.held.length === 0}
-                >
-                  {!run.before_opening.main_book_readable
-                    ? 'The main book could not be read just now. Refresh in a minute.'
-                    : run.before_opening.held.length
-                      ? `It still holds ${run.before_opening.held.join(', ')} in the main book. Close those first.`
-                      : 'It holds nothing in the main book.'}
-                </Check>
-                <Check
-                  ok={
-                    run.before_opening.main_book_readable && run.before_opening.resting.length === 0
-                  }
-                >
-                  {!run.before_opening.main_book_readable
-                    ? 'Its resting orders could not be checked: the main book could not be read.'
-                    : run.before_opening.resting.length
-                      ? `It has resting orders for ${run.before_opening.resting.join(', ')} in the main book. Cancel those first.`
-                      : 'It has no resting orders in the main book.'}
-                </Check>
-              </ul>
+              <Button asChild variant="outline">
+                <Link to="/runs/new">Add to a Run</Link>
+              </Button>
             </CardContent>
           </Card>
-          <StrategyAccountCard
-            strategy={{
-              id: run.id,
-              name: run.name,
-              status: run.status as PythonStrategy['status'],
-              account: null,
-            }}
-            onChanged={refresh}
-          />
           <SettingsCard run={run} />
         </>
       )}
 
       {run?.account_state === 'open' && <OpenRun run={run} onChanged={refresh} />}
     </div>
-  )
-}
-
-function Check({ ok, children }: { ok: boolean; children: ReactNode }) {
-  return (
-    <li className="flex gap-2">
-      <span className={cn('font-medium', ok ? 'text-green-600' : 'text-amber-600')}>
-        {ok ? 'Done' : 'To do'}
-      </span>
-      <span>{children}</span>
-    </li>
   )
 }
 

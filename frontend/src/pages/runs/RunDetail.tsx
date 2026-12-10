@@ -688,15 +688,30 @@ function DirectToday({ run }: { run: Run }) {
           </AlertDescription>
         </Alert>
       )}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <Kpi label="Capital today" value={money(day.capital)} />
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Kpi label="Initial capital" value={money(run.money?.initial_capital ?? day.capital)} />
+        <Kpi
+          label="Current capital"
+          value={money(run.money?.equity ?? day.capital)}
+          hint={run.money ? `Net in all ${money(run.money.total.net)}` : undefined}
+        />
         <Kpi
           label="Net today, after charges"
-          value={day.net == null ? '-' : money(day.net)}
-          className={tone(day.net)}
+          value={run.money ? money(run.money.today.net) : day.net == null ? '-' : money(day.net)}
+          className={tone(run.money?.today.net ?? day.net)}
         />
-        <Kpi label="Charges today" value={day.charges == null ? '-' : money(day.charges)} />
+        <Kpi
+          label="Charges today"
+          value={
+            run.money
+              ? money(run.money.today.charges)
+              : day.charges == null
+                ? '-'
+                : money(day.charges)
+          }
+        />
       </div>
+      {run.split?.today && <MemberSplit split={run.split} />}
       <Card>
         <CardHeader>
           <CardTitle>Strategies</CardTitle>
@@ -793,6 +808,68 @@ function DirectSettings({ run }: { run: Run }) {
                   {Object.entries(m.env ?? m.settings.env ?? {})
                     .map(([name, value]) => `${name}=${value}`)
                     .join(' ') || 'As in .env'}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+  )
+}
+
+/** A Shared direct Run's day by strategy: each one's own orders, and what no name claims. */
+function MemberSplit({ split }: { split: NonNullable<Run['split']> }) {
+  const money = useMoney()
+  const today = split.today
+  if (!today) return null
+  const rows = [
+    ...today.members.map((m) => ({ ...m, name: m.label })),
+    { ...today.not_attributed, name: 'Not attributed', label: '' },
+  ]
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Today by strategy</CardTitle>
+        <CardDescription>
+          Each strategy's own orders, read by their order name, and its share of the square-off. Not
+          attributed is the account less the strategies: trades no strategy's name claims.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3 overflow-x-auto">
+        {today.flagged.map((label) => (
+          <Alert key={label}>
+            <AlertDescription>
+              {label} ran today, but none of today's trades carry its name, so they count under Not
+              attributed. Its orders must be named with STRATEGY_NAME.
+            </AlertDescription>
+          </Alert>
+        ))}
+        <Table aria-label="Today by strategy">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Strategy</TableHead>
+              <TableHead className="text-right">Gross</TableHead>
+              <TableHead className="text-right">Charges</TableHead>
+              <TableHead className="text-right">Net</TableHead>
+              <TableHead>Holding</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((r) => (
+              <TableRow key={r.name}>
+                <TableCell className="font-medium">{r.name}</TableCell>
+                <TableCell className={cn('text-right tabular-nums', tone(r.gross))}>
+                  {money(r.gross)}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">{money(r.charges)}</TableCell>
+                <TableCell className={cn('text-right tabular-nums', tone(r.net))}>
+                  {money(r.net)}
+                </TableCell>
+                <TableCell className="text-xs">
+                  {r.positions
+                    .map((p) => `${p.symbol} ${p.quantity > 0 ? '+' : ''}${p.quantity}`)
+                    .join(', ') || '-'}
                 </TableCell>
               </TableRow>
             ))}

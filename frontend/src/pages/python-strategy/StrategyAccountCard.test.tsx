@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 import { pythonStrategyApi } from '@/api/python-strategy'
 import type { PythonStrategy } from '@/types/python-strategy'
@@ -51,43 +52,20 @@ const ACCOUNT = {
 }
 
 describe('StrategyAccountCard', () => {
-  it('opens an account of its own with the name and capital given', async () => {
-    vi.mocked(pythonStrategyApi.bindAccount).mockResolvedValueOnce(ACCOUNT)
-    const onChanged = vi.fn()
-    render(<StrategyAccountCard strategy={strategy({})} onChanged={onChanged} />)
-
-    expect(screen.getByText(/It trades the main Sandbox/)).toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'alpha_a_1510' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Open account' }))
-
-    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(ACCOUNT))
-    expect(pythonStrategyApi.bindAccount).toHaveBeenCalledWith(
-      'alpha',
-      'alpha_a_1510',
-      500000,
-      true
-    )
-  })
-
-  it('suggests a name from the strategy and opens uncharged when Charge fills is cleared', async () => {
-    vi.mocked(pythonStrategyApi.bindAccount).mockResolvedValueOnce({ ...ACCOUNT, charges: false })
+  it('points an unbound strategy at a Run, with no account to open', () => {
     render(
-      <StrategyAccountCard strategy={strategy({ name: 'Res-1 Adapter' })} onChanged={vi.fn()} />
+      <MemoryRouter>
+        <StrategyAccountCard strategy={strategy({})} onChanged={vi.fn()} />
+      </MemoryRouter>
     )
-
-    expect(screen.getByLabelText('Name')).toHaveValue('res_1_adapter')
-    expect(screen.getByRole('checkbox', { name: 'Charge fills' })).toBeChecked()
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Charge fills' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Open account' }))
-
-    await waitFor(() =>
-      expect(pythonStrategyApi.bindAccount).toHaveBeenLastCalledWith(
-        'alpha',
-        'res_1_adapter',
-        500000,
-        false
-      )
-    )
+    expect(
+      screen.getByText('To trade this strategy with capital of its own, add it to a Run.')
+    ).toBeInTheDocument()
+    // Nothing on the card offers an account of its own any more.
+    expect(screen.queryByText(/account of its own/)).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Add to a Run' })).toHaveAttribute('href', '/runs/new')
+    expect(screen.queryByRole('button', { name: 'Open account' })).not.toBeInTheDocument()
+    expect(pythonStrategyApi.bindAccount).not.toHaveBeenCalled()
   })
 
   it('shows its account and moves money in and out of it', async () => {
@@ -116,45 +94,44 @@ describe('StrategyAccountCard', () => {
   })
 
   describe('shows a refusal on the card, with toasts off', () => {
-    it('when an open is refused', async () => {
-      vi.mocked(pythonStrategyApi.bindAccount).mockRejectedValueOnce(
-        refused('An account named alpha already exists.')
+    it('when a money move is refused, and the field points at it', async () => {
+      vi.mocked(pythonStrategyApi.fundAccount).mockRejectedValueOnce(
+        refused('Only 1,00,000 is free to take out.')
       )
-      render(<StrategyAccountCard strategy={strategy({})} onChanged={vi.fn()} />)
-
-      fireEvent.click(screen.getByRole('button', { name: 'Open account' }))
+      render(<StrategyAccountCard strategy={strategy({ account: ACCOUNT })} onChanged={vi.fn()} />)
+      fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '200000' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Take money out' }))
 
       expect(await screen.findByRole('alert')).toHaveTextContent(
-        'An account named alpha already exists.'
+        'Only 1,00,000 is free to take out.'
       )
       // The toast is still sent: with its category on, it shows too.
       expect(showToast.error).toHaveBeenCalledWith(
-        'An account named alpha already exists.',
+        'Only 1,00,000 is free to take out.',
         'pythonStrategy'
       )
-      expect(screen.getByLabelText('Capital')).toHaveAttribute(
+      expect(screen.getByLabelText('Amount')).toHaveAttribute(
         'aria-describedby',
         'account-card-problem'
-      )
-      // The name keeps its own hint and gains the refusal.
-      expect(screen.getByLabelText('Name')).toHaveAttribute(
-        'aria-describedby',
-        'account-label-hint account-card-problem'
       )
     })
 
     it('and clears it when the strategy starts', async () => {
-      vi.mocked(pythonStrategyApi.bindAccount).mockRejectedValueOnce(
+      vi.mocked(pythonStrategyApi.fundAccount).mockRejectedValueOnce(
         refused('Sandbox accounts are turned off.')
       )
       const { rerender } = render(
-        <StrategyAccountCard strategy={strategy({})} onChanged={vi.fn()} />
+        <StrategyAccountCard strategy={strategy({ account: ACCOUNT })} onChanged={vi.fn()} />
       )
-      fireEvent.click(screen.getByRole('button', { name: 'Open account' }))
+      fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '100000' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Add money' }))
       expect(await screen.findByRole('alert')).toBeInTheDocument()
 
       rerender(
-        <StrategyAccountCard strategy={strategy({ status: 'running' })} onChanged={vi.fn()} />
+        <StrategyAccountCard
+          strategy={strategy({ account: ACCOUNT, status: 'running' })}
+          onChanged={vi.fn()}
+        />
       )
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     })

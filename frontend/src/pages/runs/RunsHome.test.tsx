@@ -1,8 +1,14 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
-import { getRunsOverview, type RunsOverview, type StrategyRunRow } from '@/api/runs'
+import {
+  getPagePreferences,
+  getRunsOverview,
+  type Run,
+  type RunsOverview,
+  type StrategyRunRow,
+} from '@/api/runs'
 import RunsHome from './RunsHome'
 import { describeLastSession } from './shared'
 
@@ -104,13 +110,55 @@ const OVERVIEW: RunsOverview = {
   },
   main_book: { capital: 500000, equity: 458298, today: 0, total: -41702, trades_today: 0 },
   unavailable: [],
-  without_account: [{ id: 'plain', name: 'Plain' }],
   closed_accounts: [],
 }
+
+/** Two Runs: a direct one with a launcher reporting a warning, and a copied draft. */
+const runMoney = (initial: number, equity: number, today: number, total: number) => ({
+  initial_capital: initial,
+  equity,
+  cash: equity,
+  margin_used: 0,
+  unrealized: 0,
+  today: { gross: today + 20, charges: 20, net: today },
+  total: { gross: total + 50, charges: 50, net: total },
+})
+const RUNS = [
+  {
+    id: 1,
+    name: 'res1',
+    status: 'active',
+    version: {
+      execution: 'direct',
+      mode: 'isolated',
+      capital: 500000,
+      members: [{ label: 'RES-1' }],
+    },
+    days: [{ trade_date: '2026-12-08' }],
+    today: { date: '2026-12-09', opened: true, seats: [], members: [] },
+    money: runMoney(500000, 512345, 2345, 12345),
+    open_positions: 2,
+    health: 'warning',
+  },
+  {
+    id: 2,
+    name: 'pair',
+    status: 'draft',
+    version: { execution: 'copy', mode: 'shared', capital: 1000000, members: [{ label: 'A' }] },
+    days: [],
+    today: { date: '2026-12-09', opened: false, seats: [], members: [] },
+    money: runMoney(0, 0, 0, 0),
+    open_positions: 0,
+    health: null,
+  },
+] as unknown as Run[]
 
 vi.mock('@/api/runs', async (original) => ({
   ...(await original<typeof import('@/api/runs')>()),
   getRunsOverview: vi.fn(async () => OVERVIEW),
+  listRuns: vi.fn(async () => RUNS),
+  getSources: vi.fn(async () => []),
+  getPagePreferences: vi.fn(async () => ({ pnl_hidden: [], pnl_page_hidden: false })),
 }))
 
 function Where() {
@@ -127,15 +175,20 @@ function renderPage() {
         <Routes>
           <Route path="/runs" element={<RunsHome />} />
           <Route path="/runs/strategy/:id" element={<Where />} />
+          <Route path="/runs/compare" element={<Where />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>
   )
 }
 
-const bodyRows = () => within(screen.getAllByRole('rowgroup')[1]).getAllByRole('row')
+const bodyRows = () =>
+  within(
+    within(screen.getByRole('table', { name: 'Strategy accounts' })).getAllByRole('rowgroup')[1]
+  ).getAllByRole('row')
 
-describe('RunsHome', () => {
+// Whole pages render: give them room beside other files on a loaded machine.
+describe('RunsHome', { timeout: 15_000 }, () => {
   it('lists each run with gross, charges and net, totals and the main book', async () => {
     renderPage()
     const alpha = (await screen.findByRole('link', { name: 'alpha_1510' }, WAIT)).closest('tr')!
@@ -183,20 +236,81 @@ describe('RunsHome', () => {
     expect(await screen.findByText('at /runs/strategy/res1', {}, WAIT)).toBeInTheDocument()
   })
 
-  it('says the runs could not be read, never that there are none', async () => {
+  it('says the strategy accounts could not be read, never that there are none', async () => {
     vi.mocked(getRunsOverview).mockRejectedValueOnce(new Error('500'))
     renderPage()
     expect(
-      await screen.findByText(/Your runs could not be read just now/, {}, WAIT)
+      await screen.findByText(/Your strategy accounts could not be read just now/, {}, WAIT)
     ).toBeInTheDocument()
     expect(screen.queryByText(/No strategy trades an account/)).not.toBeInTheDocument()
   })
 
-  it('offers an account to each strategy without one', async () => {
+  it('lists every Run first, with its money, open positions and Health', async () => {
+    renderPage()
+    const table = await screen.findByRole('link', { name: 'res1' }, WAIT)
+    const row = table.closest('tr')!
+    const cells = within(row)
+      .getAllByRole('cell')
+      .map((c) => c.textContent)
+    expect(cells).toContain('Direct · Isolated')
+    expect(cells).toContain('₹5,00,000.00') // initial capital
+    expect(cells).toContain('₹5,12,345.00') // current capital
+    expect(cells).toContain('2') // open positions
+    expect(cells).toContain('Warning')
+  })
+
+  it('shows strategy accounts under their own heading, and offers none to open', async () => {
     renderPage()
     expect(
-      await screen.findByRole('link', { name: 'Plain: open an account' }, WAIT)
-    ).toHaveAttribute('href', '/runs/strategy/plain')
+      await screen.findByRole('heading', { name: 'Strategy accounts' }, WAIT)
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/open an account/i)).not.toBeInTheDocument()
+  })
+
+  it('has no strategy accounts heading once none exist', async () => {
+    vi.mocked(getRunsOverview).mockResolvedValueOnce({
+      ...OVERVIEW,
+      runs: [],
+      unavailable: [],
+      closed_accounts: [],
+    })
+    renderPage()
+    expect(await screen.findByRole('link', { name: 'res1' }, WAIT)).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Strategy accounts' })).not.toBeInTheDocument()
+  })
+
+  it('offers the P&L page only while it is shown', async () => {
+    const first = renderPage()
+    expect(await screen.findByRole('link', { name: 'Open P&L' }, WAIT)).toBeInTheDocument()
+    first.unmount()
+    vi.mocked(getPagePreferences).mockResolvedValue({ pnl_hidden: [], pnl_page_hidden: true })
+    renderPage()
+    await screen.findByRole('link', { name: 'res1' }, WAIT)
+    await waitFor(() =>
+      expect(screen.queryByRole('link', { name: 'Open P&L' })).not.toBeInTheDocument()
+    )
+    expect(screen.queryByText(/on the P&L page/)).not.toBeInTheDocument()
+    vi.mocked(getPagePreferences).mockResolvedValue({ pnl_hidden: [], pnl_page_hidden: false })
+  })
+
+  it('compares the Runs ticked, two or more', async () => {
+    renderPage()
+    const compare = await screen.findByRole('button', { name: 'Compare selected' }, WAIT)
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Compare res1' }))
+    expect(compare).toBeDisabled()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Compare pair' }))
+    fireEvent.click(compare)
+    expect(await screen.findByText('at /runs/compare?runs=1,2')).toBeInTheDocument()
+  })
+
+  it('names its tabs Runs, P&L calendar, Compare runs and Accounts', async () => {
+    renderPage()
+    const nav = await screen.findByRole('navigation', { name: 'Runs' })
+    expect(
+      within(nav)
+        .getAllByRole('link')
+        .map((l) => l.textContent)
+    ).toEqual(['Runs', 'P&L calendar', 'Compare runs', 'Accounts'])
   })
 })
 
