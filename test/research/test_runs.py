@@ -576,7 +576,7 @@ def _main_account_of_three(world, monkeypatch):
     monkeypatch.setattr(hosted, "sandbox_money", lambda: (500000.0, 1))
     monkeypatch.setattr(run_service, "_today", lambda: DAY2)
     for tag in ("res1", "res1_1330", "res1_trail3"):
-        world.configs[tag] = {**_config(tag), "capital": 200000}
+        world.configs[tag] = {**world.config(tag), "capital": 200000}
     for tag, day, quantity, bought, sold in SHARED_MAIN:
         _trade(world.owner, tag, "BUY", quantity, bought, day)
         _trade(world.owner, tag, "SELL", quantity, sold, day)

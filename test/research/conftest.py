@@ -157,6 +157,7 @@ def world(research_db, tmp_path, monkeypatch):
             "owner": owner,
             "calls": {"add": host.add, "remove": host.remove},
             "configs": configs,
+            "config": staticmethod(_config),  # a host configuration for a new strategy
             "host": host,
             "scripts": scripts,
         },
