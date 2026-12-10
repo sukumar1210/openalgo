@@ -147,7 +147,9 @@ vi.mock('@/api/strategy-dashboard', async (original) => ({
 
 function renderPage() {
   return render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <MemoryRouter initialEntries={['/runs/pnl']}>
         <PnlDashboard />
       </MemoryRouter>
@@ -403,10 +405,21 @@ describe('the filter', () => {
     await waitFor(() => expect(lastQuery()?.strategies).toContain('name:new_one'))
   })
 
-  it('states no selection until it knows every line it can list', async () => {
-    vi.mocked(listRuns).mockReturnValueOnce(new Promise(() => {})) // the Runs never arrive
+  it.each([
+    ['the Runs', () => vi.mocked(listRuns).mockReturnValueOnce(new Promise(() => {}))],
+    [
+      'the saved choices',
+      () => vi.mocked(getPagePreferences).mockReturnValueOnce(new Promise(() => {})),
+    ],
+    [
+      'the strategies outside Runs',
+      () => vi.mocked(getDashboard).mockReturnValueOnce(new Promise(() => {})),
+    ],
+  ])('states no selection until it knows every line it can list: %s never arrive', async (_, never) => {
+    never()
     renderPage()
     // The other two lists arrive; the filter must still not state a selection.
+    await waitFor(() => expect(listRuns).toHaveBeenCalled())
     await waitFor(() => expect(getPagePreferences).toHaveBeenCalled())
     await waitFor(() => expect(getDashboard).toHaveBeenCalled())
     await act(() => new Promise((resolve) => setTimeout(resolve, 200)))
@@ -414,6 +427,104 @@ describe('the filter', () => {
     expect(screen.queryByRole('button', { name: /selected$/ })).not.toBeInTheDocument()
     expect(getPnl).not.toHaveBeenCalled()
   })
+
+  it(
+    'takes no second choice while the first is being saved, so neither is lost',
+    async () => {
+      const user = userEvent.setup({ delay: null })
+      let finish: () => void = () => {}
+      vi.mocked(setPagePreferences).mockImplementationOnce(
+        (change) =>
+          new Promise((resolve) => {
+            finish = () => {
+              server.preferences = { ...server.preferences, ...change }
+              resolve({ ...server.preferences })
+            }
+          })
+      )
+      renderPage()
+      await openFilter(user)
+      await user.click(screen.getByRole('menuitemcheckbox', { name: 'res1_1330' }))
+      const second = screen.getByRole('menuitemcheckbox', { name: 'res1_trail3' })
+      expect(second).toHaveAttribute('aria-disabled', 'true')
+      await user.click(second)
+      expect(setPagePreferences).toHaveBeenCalledTimes(1)
+
+      await act(async () => finish())
+      await waitFor(() =>
+        expect(screen.getByRole('menuitemcheckbox', { name: 'res1_trail3' })).not.toHaveAttribute(
+          'aria-disabled'
+        )
+      )
+      await user.click(screen.getByRole('menuitemcheckbox', { name: 'res1_trail3' }))
+      // Built on the saved first choice, so the server ends with both.
+      await waitFor(() =>
+        expect(server.preferences.pnl_hidden).toEqual(['name:res1_1330', 'name:res1_trail3'])
+      )
+    },
+    MENU_BUDGET
+  )
+
+  it(
+    'keeps the strategy chosen within a Run when another line is ticked or unticked',
+    async () => {
+      const user = userEvent.setup({ delay: null })
+      server.preferences.pnl_hidden = ['run:2']
+      renderPage()
+      const picker = await screen.findByRole(
+        'combobox',
+        { name: 'Strategy within the Run' },
+        { timeout: 10_000 }
+      )
+      fireEvent.change(picker, { target: { value: 's1' } })
+      await waitFor(() => expect(lastQuery()?.members).toEqual([[1, 's1']]))
+
+      await openFilter(user)
+      await user.click(screen.getByRole('menuitemcheckbox', { name: 'Main Sandbox account' }))
+      await waitFor(() => expect(lastQuery()?.main).toBe(false))
+      expect(lastQuery()?.members).toEqual([[1, 's1']])
+      await user.keyboard('{Escape}')
+      expect(screen.getByRole('combobox', { name: 'Strategy within the Run' })).toHaveValue('s1')
+    },
+    MENU_BUDGET
+  )
+
+  it('turns itself off when the saved choices cannot be read, rather than overwrite them', async () => {
+    vi.mocked(getPagePreferences).mockRejectedValueOnce(new Error('down'))
+    renderPage()
+    expect(
+      await screen.findByText(/Your saved choices could not be read/, {}, { timeout: 10_000 })
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'All 6 selected' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Show all' })).not.toBeInTheDocument()
+    expect(setPagePreferences).not.toHaveBeenCalled()
+  })
+
+  it('says which list could not be read, rather than list only part of the lines', async () => {
+    vi.mocked(listRuns).mockRejectedValueOnce(new Error('down'))
+    renderPage()
+    expect(
+      await screen.findByText(/Your Runs could not be read just now/, {}, { timeout: 10_000 })
+    ).toBeInTheDocument()
+  })
+
+  it(
+    'shows the refusal the server gives, word for word',
+    async () => {
+      const user = userEvent.setup({ delay: null })
+      vi.mocked(setPagePreferences).mockRejectedValueOnce({
+        response: { data: { message: 'Too many lines are hidden to keep.' } },
+      })
+      renderPage()
+      await openFilter(user)
+      await user.click(screen.getByRole('menuitemcheckbox', { name: 'res1' }))
+      await user.keyboard('{Escape}')
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Too many lines are hidden to keep.'
+      )
+    },
+    MENU_BUDGET
+  )
 
   it('states the selection on its button', () => {
     expect(filterLabel(3, 3)).toBe('All 3 selected')
@@ -438,6 +549,12 @@ describe('hiding the P&L page', () => {
 
       renderPage()
       expect(await screen.findByText('The P&L page is hidden')).toBeInTheDocument()
+      // On the hidden page no tab claims to be the page shown.
+      expect(
+        within(screen.getByRole('navigation', { name: 'Runs' }))
+          .getAllByRole('link')
+          .filter((link) => link.hasAttribute('aria-current'))
+      ).toEqual([])
       await user.click(screen.getByRole('switch', { name: 'Show the P&L page' }))
       expect(await filterButton('All 6 selected')).toBeInTheDocument()
       expect(
@@ -448,6 +565,19 @@ describe('hiding the P&L page', () => {
     },
     MENU_BUDGET
   )
+})
+
+describe('the hidden P&L page', () => {
+  it('says so when bringing the page back could not be saved', async () => {
+    const user = userEvent.setup({ delay: null })
+    server.preferences.pnl_page_hidden = true
+    vi.mocked(setPagePreferences).mockRejectedValueOnce(new Error('down'))
+    renderPage()
+    await user.click(await screen.findByRole('switch', { name: 'Show the P&L page' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Your choice could not be saved just now. Try again.'
+    )
+  })
 })
 
 describe('the P&L helpers', () => {

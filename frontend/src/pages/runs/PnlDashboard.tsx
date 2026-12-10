@@ -7,6 +7,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link } from 'react-router'
 import {
+  errorMessage,
   getPagePreferences,
   listRuns,
   type PnlQuery,
@@ -121,12 +122,24 @@ export default function PnlDashboard() {
     to: span.to || undefined,
   }
 
-  const keep = (keys: string[]) => {
-    setSeat('')
+  // A choice is saved over the copy the server last confirmed, so nothing can be
+  // chosen while a save is under way (the filter is locked meanwhile), and
+  // nothing at all while the saved choices could not be read: saving then
+  // would replace them with what this page wrongly believes they are.
+  const locked = loading || save.isPending || preferences.isError
+  const keep = (keys: string[], runsChanged: boolean) => {
+    if (locked) return
+    if (runsChanged) setSeat('') // a strategy within a Run belongs to the one Run chosen
     save.mutate({ pnl_hidden: keys })
   }
   const toggle = (key: string) =>
-    keep(hidden.has(key) ? [...hidden].filter((k) => k !== key) : [...hidden, key])
+    keep(
+      hidden.has(key) ? [...hidden].filter((k) => k !== key) : [...hidden, key],
+      key.startsWith('run:')
+    )
+  const saveError = save.isError
+    ? errorMessage(save.error, 'Your choice could not be saved just now. Try again.')
+    : null
 
   if (preferences.data?.pnl_page_hidden) {
     return (
@@ -150,6 +163,11 @@ export default function PnlDashboard() {
               />
               <Label htmlFor="pnl-page-shown">Show the P&L page</Label>
             </div>
+            {saveError && (
+              <p role="alert" className="mt-2 text-sm text-destructive">
+                {saveError}
+              </p>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -192,27 +210,49 @@ export default function PnlDashboard() {
               lines={lines}
               shown={shown}
               loading={loading}
-              disabled={loading || save.isPending}
+              disabled={locked}
               onToggle={toggle}
-              onSelectAll={() => keep([])}
-              onUnselectAll={() => keep(lines.map((line) => line.key))}
+              onSelectAll={() => keep([], true)}
+              onUnselectAll={() =>
+                keep(
+                  lines.map((line) => line.key),
+                  true
+                )
+              }
             />
             {hiddenCount > 0 && (
               <span className="text-sm text-muted-foreground">
                 {hiddenCount} hidden.{' '}
-                <Button variant="link" className="h-auto p-0" onClick={() => keep([])}>
+                <Button
+                  variant="link"
+                  className="h-auto p-0"
+                  disabled={locked}
+                  onClick={() => keep([], true)}
+                >
                   Show all
                 </Button>
               </span>
             )}
-            {save.isError && (
+            {saveError && (
               <span role="alert" className="text-sm text-destructive">
-                Your choice could not be saved. Try again.
+                {saveError}
               </span>
             )}
             {preferences.isError && (
               <span className="text-sm text-muted-foreground">
-                Your saved choices could not be read, so everything is shown.
+                Your saved choices could not be read, so everything is shown, and the filter is off
+                until they can be. Refresh the page to try again.
+              </span>
+            )}
+            {(runs.isError || outside.isError) && (
+              <span className="text-sm text-muted-foreground">
+                {runs.isError && outside.isError
+                  ? 'Your Runs and the strategies outside Runs'
+                  : runs.isError
+                    ? 'Your Runs'
+                    : 'The strategies outside Runs'}{' '}
+                could not be read just now, so the filter does not list them. Refresh the page to
+                try again.
               </span>
             )}
           </div>
@@ -328,8 +368,12 @@ function LineFilter({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-72">
-        <DropdownMenuItem onSelect={onSelectAll}>Select all</DropdownMenuItem>
-        <DropdownMenuItem onSelect={onUnselectAll}>Unselect all</DropdownMenuItem>
+        <DropdownMenuItem disabled={disabled} onSelect={onSelectAll}>
+          Select all
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={disabled} onSelect={onUnselectAll}>
+          Unselect all
+        </DropdownMenuItem>
         {groups.map((group) => (
           <DropdownMenuGroup key={group}>
             <DropdownMenuSeparator />
@@ -339,6 +383,7 @@ function LineFilter({
               .map((line) => (
                 <DropdownMenuCheckboxItem
                   key={line.key}
+                  disabled={disabled}
                   checked={shown(line.key)}
                   onSelect={(e) => e.preventDefault()}
                   onCheckedChange={() => onToggle(line.key)}

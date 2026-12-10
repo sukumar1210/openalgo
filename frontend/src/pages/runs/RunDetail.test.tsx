@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { actOnRun, type Run } from '@/api/runs'
+import { actOnRun, getPagePreferences, type Run } from '@/api/runs'
 import RunDetail from './RunDetail'
 import RunsIndex from './RunsIndex'
 
@@ -131,6 +131,7 @@ vi.mock('@/api/runs', async (original) => ({
   listRuns: vi.fn(async () => [run(1, 'Trial'), run(2, 'Trial two')]),
   getSources: vi.fn(async () => []),
   actOnRun: vi.fn(async (id: number) => run(id, 'Trial')),
+  getPagePreferences: vi.fn(async () => ({ pnl_hidden: [], pnl_page_hidden: false })),
 }))
 
 function renderAt(path: string) {
@@ -182,5 +183,19 @@ describe('RunsIndex', { timeout: 15_000 }, () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Compare Trial two' }))
     fireEvent.click(compare)
     expect(await screen.findByText('Compare page')).toBeInTheDocument()
+  })
+
+  it('offers the P&L page only while it is shown', async () => {
+    const first = renderAt('/runs/scenarios')
+    expect(await screen.findByRole('link', { name: 'Open P&L' })).toBeInTheDocument()
+    first.unmount()
+    vi.mocked(getPagePreferences).mockResolvedValue({ pnl_hidden: [], pnl_page_hidden: true })
+    renderAt('/runs/scenarios')
+    await screen.findByRole('checkbox', { name: 'Compare Trial' })
+    await waitFor(() =>
+      expect(screen.queryByRole('link', { name: 'Open P&L' })).not.toBeInTheDocument()
+    )
+    expect(screen.queryByText(/on the P&L page/)).not.toBeInTheDocument()
+    vi.mocked(getPagePreferences).mockResolvedValue({ pnl_hidden: [], pnl_page_hidden: false })
   })
 })

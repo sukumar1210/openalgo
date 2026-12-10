@@ -28,11 +28,13 @@ export function RunsNav() {
   // The P&L page can be taken off the tabs; it says how to bring it back.
   const preferences = useQuery({ queryKey: runKeys.preferences(), queryFn: getPagePreferences })
   const tabs = preferences.data?.pnl_page_hidden ? TABS.filter((t) => t.href !== '/runs/pnl') : TABS
+  // Matched against every tab, shown or not, so the hidden P&L page marks no tab
+  // as current rather than falling back to Runs.
   const current = SCENARIO_PAGE.test(pathname)
     ? '/runs/scenarios'
-    : tabs
-        .filter((t) => pathname === t.href || pathname.startsWith(`${t.href}/`))
-        .sort((a, b) => b.href.length - a.href.length)[0]?.href
+    : TABS.filter((t) => pathname === t.href || pathname.startsWith(`${t.href}/`)).sort(
+        (a, b) => b.href.length - a.href.length
+      )[0]?.href
   return (
     <nav aria-label="Runs" className="flex flex-wrap gap-1 border-b pb-2">
       {tabs.map((tab) => (

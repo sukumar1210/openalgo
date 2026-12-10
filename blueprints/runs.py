@@ -33,6 +33,8 @@ ACTIONS = {
 #: What a page is told when a request fails for a reason the trader cannot act on.
 CHANGE_FAILED = "The Run could not be changed just now. Try again."
 READ_FAILED = "Your Runs could not be read just now. Try again."
+PREFERENCE_FAILED = "Your choice could not be saved just now. Try again."
+PREFERENCE_REFUSED = "Your choice could not be saved: it was not in the form this page sends."
 
 
 def _answer(work, status=200, failed=CHANGE_FAILED):
@@ -137,13 +139,16 @@ def preferences():
 @check_session_validity
 def set_preferences():
     """Change how the Runs pages are set up. A presentation choice: no record changes."""
-    body = request.get_json(silent=True) or {}
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"status": "error", "message": PREFERENCE_REFUSED}), 400
     return _answer(
         lambda: run_service.set_page_preferences(
             session.get("user"),
             pnl_hidden=body.get("pnl_hidden"),
             pnl_page_hidden=body.get("pnl_page_hidden"),
-        )
+        ),
+        failed=PREFERENCE_FAILED,
     )
 
 

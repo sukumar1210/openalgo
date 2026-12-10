@@ -777,6 +777,47 @@ def test_page_preferences_refuse_what_they_cannot_keep(world, change):
     assert run_service.page_preferences(world.owner)["pnl_hidden"] == []
 
 
+def test_two_first_saves_at_once_both_land(world, monkeypatch):
+    """Two tabs saving for the first time: the other inserts the row between this one's read and its commit."""
+    from database import research_db as rdb
+    from services import run_service
+
+    real_get = rdb.db_session.get
+    calls = []
+
+    def get(model, key, *args, **kwargs):
+        calls.append(key)
+        if len(calls) == 1:
+            other = rdb.db_session.session_factory()  # the other request's own session
+            other.add(rdb.RunsPagePreference(owner=key, pnl_hidden=[], pnl_page_hidden=True))
+            other.commit()
+            other.close()
+            return None
+        return real_get(model, key, *args, **kwargs)
+
+    monkeypatch.setattr(rdb.db_session, "get", get, raising=False)
+    saved = run_service.set_page_preferences(world.owner, pnl_hidden=["run:3"])
+    assert saved == {"pnl_hidden": ["run:3"], "pnl_page_hidden": True}
+
+
+@pytest.mark.parametrize("body", [["run:1"], "run:1", None], ids=["a-list", "text", "no-body"])
+def test_the_preferences_api_refuses_a_body_it_cannot_read_with_a_sentence(world, body):
+    import inspect
+
+    from flask import Flask, session
+
+    from blueprints import runs
+
+    app = Flask(__name__)
+    app.secret_key = "test-only"
+    kwargs = {"json": body} if body is not None else {"data": "not json"}
+    with app.test_request_context("/runs/api/preferences", method="PUT", **kwargs):
+        session["user"] = world.owner
+        response, status = inspect.unwrap(runs.set_preferences)()
+    assert status == 400
+    assert response.get_json()["message"] == runs.PREFERENCE_REFUSED
+
+
 def test_a_runs_capital_now_is_what_it_opened_the_last_day_with_plus_that_day(world, monkeypatch):
     """A Run's accounts pay their charges: its balance moves by the net."""
     from services import run_service

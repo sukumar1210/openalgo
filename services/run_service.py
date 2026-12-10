@@ -1871,16 +1871,28 @@ def set_page_preferences(owner: str, *, pnl_hidden=None, pnl_page_hidden=None) -
             raise RunError(f"At most {MAX_HIDDEN_LINES} lines can be hidden.")
     if pnl_page_hidden is not None and not isinstance(pnl_page_hidden, bool):
         raise RunError("Say whether the P&L page is hidden with true or false.")
+    from sqlalchemy.exc import IntegrityError
+
     session = _session()
-    row = session.get(rdb.RunsPagePreference, owner)
-    if row is None:
-        row = rdb.RunsPagePreference(owner=owner, pnl_hidden=[], pnl_page_hidden=False)
-        session.add(row)
-    if pnl_hidden is not None:
-        row.pnl_hidden = sorted(set(pnl_hidden))
-    if pnl_page_hidden is not None:
-        row.pnl_page_hidden = pnl_page_hidden
-    session.commit()
+
+    def write() -> None:
+        row = session.get(rdb.RunsPagePreference, owner)
+        if row is None:
+            row = rdb.RunsPagePreference(owner=owner, pnl_hidden=[], pnl_page_hidden=False)
+            session.add(row)
+        if pnl_hidden is not None:
+            row.pnl_hidden = sorted(set(pnl_hidden))
+        if pnl_page_hidden is not None:
+            row.pnl_page_hidden = pnl_page_hidden
+        session.commit()
+
+    try:
+        write()
+    except IntegrityError:
+        # Two first saves at once (two tabs under gthread): the other inserted
+        # the row between this one's read and its commit. Write over it.
+        session.rollback()
+        write()
     return page_preferences(owner)
 
 

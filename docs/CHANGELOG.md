@@ -17,10 +17,14 @@ fix, live in [docs/releases](releases/).
   hidden with a Show all, and every figure, chart and the CSV are worked out
   from what is selected only. A strategy that appears later is shown. Nothing
   selected shows "Nothing selected", never zeros. The choice is kept on the
-  server, so it survives a reload and another device.
-- **New: Hide this page.** It takes the P&L page off the Runs tabs; opening
-  it then shows a card with a switch to bring it back. Hiding a line or the
-  page changes no record and nothing the API answers.
+  server, so it survives a reload and another device. While one choice is
+  being saved the filter waits for it, so a quick second click is never lost.
+  If your saved choices cannot be read, the page shows everything and the
+  filter stays off until a refresh, rather than overwrite them.
+- **New: Hide this page.** It takes the P&L page off the Runs tabs and the
+  Open P&L button off the Runs list; opening it then shows a card with a
+  switch to bring it back. Hiding a line or the page changes no record and
+  nothing the API answers.
 - **Changed:** the Run buttons and the main account and strategies-outside-
   Runs toggles are replaced by the filter, and everything is shown until you
   unselect it. A link to `/runs/pnl?runs=...` no longer preselects Runs.

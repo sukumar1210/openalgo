@@ -6,7 +6,14 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { getSources, listRuns, MODE_LABEL, POLICY_LABEL, runKeys } from '@/api/runs'
+import {
+  getPagePreferences,
+  getSources,
+  listRuns,
+  MODE_LABEL,
+  POLICY_LABEL,
+  runKeys,
+} from '@/api/runs'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -35,6 +42,8 @@ export default function RunsIndex() {
   const [chosen, setChosen] = useState<number[]>([])
   const runs = useQuery({ queryKey: runKeys.list(), queryFn: listRuns, refetchInterval: 30_000 })
   const sources = useQuery({ queryKey: runKeys.sources(), queryFn: getSources })
+  const preferences = useQuery({ queryKey: runKeys.preferences(), queryFn: getPagePreferences })
+  const pnlHidden = preferences.data?.pnl_page_hidden === true
 
   const rows = runs.data ?? []
   const active = rows.filter((r) => r.status === 'active')
@@ -224,14 +233,16 @@ export default function RunsIndex() {
             <CardTitle>Outside Runs</CardTitle>
             <CardDescription>
               Strategies started from Strategies keep trading the main Sandbox account, as before.
-              Their P&L sits beside the Runs on the P&L page.
+              {!pnlHidden && ' Their P&L sits beside the Runs on the P&L page.'}
             </CardDescription>
           </CardHeader>
-          <CardContent>
-            <Button asChild variant="outline">
-              <Link to="/runs/pnl">Open P&L</Link>
-            </Button>
-          </CardContent>
+          {!pnlHidden && (
+            <CardContent>
+              <Button asChild variant="outline">
+                <Link to="/runs/pnl">Open P&L</Link>
+              </Button>
+            </CardContent>
+          )}
         </Card>
       </div>
     </div>
