@@ -2,10 +2,11 @@
 // What the Runs pages share: their tabs, how a figure is coloured, a Run's
 // status, its totals for today, and its history told in sentences.
 
+import { useQuery } from '@tanstack/react-query'
 import { type ReactNode, useMemo } from 'react'
 import { Link, useLocation } from 'react-router'
 import type { LastSession, Money3, Run, RunEvent, RunStatus } from '@/api/runs'
-import { STATUS_LABEL } from '@/api/runs'
+import { getPagePreferences, runKeys, STATUS_LABEL } from '@/api/runs'
 import { Badge } from '@/components/ui/badge'
 import { cn, makeFormatCurrency } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
@@ -24,6 +25,11 @@ const SCENARIO_PAGE = /^\/runs\/(\d+|new)(\/|$)/
 /** Runs: each strategy with an account of its own; Scenarios: strategies copied together. */
 export function RunsNav() {
   const { pathname } = useLocation()
+  // The P&L page can be taken off the tabs; it says how to bring it back.
+  const preferences = useQuery({ queryKey: runKeys.preferences(), queryFn: getPagePreferences })
+  const tabs = preferences.data?.pnl_page_hidden ? TABS.filter((t) => t.href !== '/runs/pnl') : TABS
+  // Matched against every tab, shown or not, so the hidden P&L page marks no tab
+  // as current rather than falling back to Runs.
   const current = SCENARIO_PAGE.test(pathname)
     ? '/runs/scenarios'
     : TABS.filter((t) => pathname === t.href || pathname.startsWith(`${t.href}/`)).sort(
@@ -31,7 +37,7 @@ export function RunsNav() {
       )[0]?.href
   return (
     <nav aria-label="Runs" className="flex flex-wrap gap-1 border-b pb-2">
-      {TABS.map((tab) => (
+      {tabs.map((tab) => (
         <Link
           key={tab.href}
           to={tab.href}

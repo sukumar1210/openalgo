@@ -1846,6 +1846,56 @@ def pnl(owner: str, *, runs=(), members=(), main=False, strategies=(), start=Non
     return {"series": series, "combined": combined, "note": note}
 
 
+#: Enough for every Run and strategy an operator could list, and no more.
+MAX_HIDDEN_LINES = 500
+MAX_LINE_KEY = 200
+
+
+def page_preferences(owner: str) -> dict:
+    """How the Runs pages are set up for ``owner``: everything shown until they choose."""
+    row = _session().get(rdb.RunsPagePreference, owner)
+    return {
+        "pnl_hidden": list(row.pnl_hidden or []) if row else [],
+        "pnl_page_hidden": bool(row.pnl_page_hidden) if row else False,
+    }
+
+
+def set_page_preferences(owner: str, *, pnl_hidden=None, pnl_page_hidden=None) -> dict:
+    """Change how the Runs pages are set up. Only what is given changes."""
+    if pnl_hidden is not None:
+        if not isinstance(pnl_hidden, list) or not all(
+            isinstance(key, str) and 0 < len(key) <= MAX_LINE_KEY for key in pnl_hidden
+        ):
+            raise RunError("The lines to hide must be a list of their names.")
+        if len(pnl_hidden) > MAX_HIDDEN_LINES:
+            raise RunError(f"At most {MAX_HIDDEN_LINES} lines can be hidden.")
+    if pnl_page_hidden is not None and not isinstance(pnl_page_hidden, bool):
+        raise RunError("Say whether the P&L page is hidden with true or false.")
+    from sqlalchemy.exc import IntegrityError
+
+    session = _session()
+
+    def write() -> None:
+        row = session.get(rdb.RunsPagePreference, owner)
+        if row is None:
+            row = rdb.RunsPagePreference(owner=owner, pnl_hidden=[], pnl_page_hidden=False)
+            session.add(row)
+        if pnl_hidden is not None:
+            row.pnl_hidden = sorted(set(pnl_hidden))
+        if pnl_page_hidden is not None:
+            row.pnl_page_hidden = pnl_page_hidden
+        session.commit()
+
+    try:
+        write()
+    except IntegrityError:
+        # Two first saves at once (two tabs under gthread): the other inserted
+        # the row between this one's read and its commit. Write over it.
+        session.rollback()
+        write()
+    return page_preferences(owner)
+
+
 # --------------------------------------------------------------------------- #
 # Backtests: each configuration replayed once, then the Run simulated over them
 # --------------------------------------------------------------------------- #
