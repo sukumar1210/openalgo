@@ -97,12 +97,12 @@ def order(sandbox, tag, at, symbol="SBIN"):
     session.commit()
 
 
-def trade(sandbox, strategy, symbol, action, quantity, price, at):
+def trade(sandbox, strategy, symbol, action, quantity, price, at, user_id="trader"):
     session = sandbox.db_session
     n = session.query(sandbox.SandboxTrades).count()
     session.add(
         sandbox.SandboxTrades(
-            tradeid=f"T{n}", orderid=f"O{n}", user_id="trader", symbol=symbol, exchange="NSE",
+            tradeid=f"T{n}", orderid=f"O{n}", user_id=user_id, symbol=symbol, exchange="NSE",
             action=action, quantity=quantity, price=price, product="MIS", strategy=strategy,
             trade_timestamp=at,
         )
@@ -308,10 +308,40 @@ def test_open_sandbox_positions_are_the_ones_it_still_holds(hosted, sandbox, mon
     trade(sandbox, TAG, "SBIN", "SELL", 10, 810.0, day.replace(hour=11))
     trade(sandbox, TAG, "INFY", "BUY", 5, 1500.0, day.replace(hour=12))  # still held
 
-    [held] = hosted.open_sandbox_positions(SCRIPT)
+    [held] = hosted.open_sandbox_positions(SCRIPT, owner="trader")
 
     assert (held["symbol"], held["quantity"]) == ("INFY", 5)
-    assert hosted.open_sandbox_positions(OTHER) == []  # it never traded
+    assert hosted.open_sandbox_positions(OTHER, owner="trader") == []  # it never traded
+
+
+def test_PLANTED_the_main_book_guard_reads_the_main_book_only(hosted, sandbox):
+    """A Sandbox account is a book of its own: what it holds never blocks binding or leaving Sandbox mode.
+
+    The guard asks what the strategy would abandon in the main book. Before it
+    read every book, so a position in the strategy's own account, or in another
+    account under the same order name, refused a bind it had no reason to refuse.
+    """
+    day = datetime(2026, 10, 9)
+    ran(hosted, SCRIPT, day.replace(hour=9), day.replace(hour=15, minute=30))
+    order(sandbox, TAG, day.replace(hour=9, minute=16))
+    trade(sandbox, TAG, "INFY", "BUY", 5, 1500.0, day.replace(hour=12), user_id="trader~0123abcd")
+    session = sandbox.db_session
+    session.add(
+        sandbox.SandboxOrders(
+            orderid="ACCOUNT-RESTING", user_id="trader~0123abcd", strategy=TAG, symbol="TCS",
+            exchange="NSE", action="BUY", quantity=1, price=Decimal("3000"), price_type="LIMIT",
+            product="CNC", order_status="open", pending_quantity=1,
+            order_timestamp=day.replace(hour=13),
+        )
+    )  # fmt: skip
+    session.commit()
+
+    assert hosted.open_sandbox_positions(SCRIPT, owner="trader") == []
+    assert hosted.open_sandbox_orders(SCRIPT, owner="trader") == []
+
+    trade(sandbox, TAG, "SBIN", "BUY", 10, 800.0, day.replace(hour=14))  # the main book's own
+    [held] = hosted.open_sandbox_positions(SCRIPT, owner="trader")
+    assert (held["symbol"], held["quantity"]) == ("SBIN", 10)
 
 
 def test_scripts_running_the_same_hours_each_learn_the_name_they_are_called_by(
@@ -388,8 +418,8 @@ def test_PLANTED_a_bind_or_mode_check_never_adopts_a_name_another_script_shared(
     )  # fmt: skip
     session.commit()
 
-    assert hosted.open_sandbox_positions(SCRIPT) == []
-    assert hosted.open_sandbox_orders(SCRIPT) == []
+    assert hosted.open_sandbox_positions(SCRIPT, owner="trader") == []
+    assert hosted.open_sandbox_orders(SCRIPT, owner="trader") == []
     assert link_of(research_db, SCRIPT).learned_tags == [TAG]
     hosted.record_hosted(now=datetime(2026, 10, 10, 9, 0))
     assert link_of(research_db, SCRIPT).learned_tags == [TAG], "the shared name was kept"

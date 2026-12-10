@@ -8,6 +8,189 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Python Strategies: a strategy can no longer be given a Sandbox account of its own (fork)
+
+- **Now refused:** a request to open a strategy's own Sandbox account
+  (`POST /python/account/<id>`) is refused with "A strategy can no longer be
+  given a Sandbox account of its own. Add it to a Run to trade it with capital
+  of its own." Nothing is opened and the strategy is left as it was. The pages
+  stopped offering it in the previous change; this closes the server side, so
+  a script or an old browser tab cannot open one either.
+- **Unchanged:** accounts opened before keep trading, and still add money,
+  take it out and close. Closing one returns the strategy to the main Sandbox.
+- **For developers:** the frontend's `pythonStrategyApi.bindAccount` is gone.
+  The main-book check binding used is gone with it; leaving Sandbox mode keeps
+  its own check on the main book's positions.
+
+### Runs: /runs lists every Run first, and strategy accounts are retired from the pages (fork)
+
+- **Changed: /runs opens on your Runs.** Each Run shows how it trades, its
+  status, its initial and current capital over every account it opened, net
+  today and in all, its open positions and the worst Health its launchers
+  report. Tick two to compare. The tabs are Runs, P&L calendar, Compare runs
+  and Accounts; an old link to `/runs/scenarios` opens `/runs`.
+- **Changed: a strategy's own Sandbox account can no longer be opened from the
+  pages.** The strategy's card at Python Strategies and its page under Runs
+  point at a Run instead, which is how a strategy gets capital of its own now.
+  Accounts opened before keep working: they still add money, take it out and
+  close, under **Strategy accounts** below the Runs while any exist.
+- **New: the Run page shows its initial and current capital**, and a Shared
+  direct Run splits today by strategy: each strategy's figures from the trades
+  carrying its name, and **Not attributed** for the rest of the account's
+  figure, with a note naming any strategy that ran but named none of the
+  trades.
+- **Fixed:** a stopped strategy, including a new upload (which is saved
+  stopped), is no longer flagged "No session today": nothing was going to
+  start it.
+- **Not yet refused:** the server still accepts a request to open a strategy
+  account; the next change refuses it.
+
+### Runs: Direct Runs on the Run form and the Run page (fork)
+
+- **New: a Run can trade Direct, from the Run form.** It is the default for a
+  new Run. Each strategy places its own orders in the Run's own Sandbox
+  account, on a schedule and with settings set on the Run, and one strategy can
+  be in several Runs. In a Shared Run every strategy is given the whole Run's
+  value as its capital, and they draw on one margin.
+- A strategy in a Direct Run starts at 09:15 or later and stops by 15:30,
+  Monday to Friday. The form fills each one in from the strategy: the first
+  takes the Run's name, a launcher its ledger name (ALGO_PAPER_RUN).
+- **The Run page shows each strategy's state today** (Running, Waiting, Stopped
+  for today, Not let in today, Error) with the reason, its schedule and, for an
+  algo-trading runtime, its Health. Pause now asks first and says what stays
+  held; a strategy whose process does not stop is named with what to do next.
+- Direct Runs keep their results and cannot be backtested yet. Their daily loss
+  limit and kill switch act on intraday positions only.
+
+### Runs: choose what the P&L page shows, and hide the page (fork)
+
+- **New: a filter on the P&L page.** One dropdown lists every Run, the main
+  Sandbox account and each strategy outside Runs, with a checkbox each and
+  Select all and Unselect all. Its button always says the selection ("All 6
+  selected", "2 of 6 selected", "None selected"), the page says how many are
+  hidden with a Show all, and every figure, chart and the CSV are worked out
+  from what is selected only. A strategy that appears later is shown. Nothing
+  selected shows "Nothing selected", never zeros. The choice is kept on the
+  server, so it survives a reload and another device. While one choice is
+  being saved the filter waits for it, so a quick second click is never lost.
+  If your saved choices cannot be read, the page shows everything and the
+  filter stays off until a refresh, rather than overwrite them.
+- **New: Hide this page.** It takes the P&L page off the Runs tabs and the
+  Open P&L button off the Runs list; opening it then shows a card with a
+  switch to bring it back. Hiding a line or the page changes no record and
+  nothing the API answers.
+- **Changed:** the Run buttons and the main account and strategies-outside-
+  Runs toggles are replaced by the filter, and everything is shown until you
+  unselect it. A link to `/runs/pnl?runs=...` no longer preselects Runs.
+- **Upgrade:** run `cd upgrade && uv run migrate_all.py`; it adds the table
+  that keeps these choices.
+
+### Runs: Direct Runs, in the Runs API (fork)
+
+- **New: a Run can trade Direct.** Each strategy in it places its own orders in
+  the Run's own Sandbox account, with a schedule and settings set on the Run,
+  instead of running once and being copied in. One strategy can be in several
+  Runs. The Run still has its own funded accounts, keeps its results and
+  compounds on them. This release adds it to the Runs API; the Run form and
+  page offer it in the next release.
+- A strategy in a Direct Run starts at 09:15 or later and stops by 15:30,
+  Monday to Friday, and trades only on a day its Run let it in.
+- Direct Runs have no backtests yet; each strategy can still be backtested from
+  Research. Their daily loss limit and kill switch act on intraday positions.
+- **Fixed:** a strategy that has never started no longer reads "Stopped by hand"
+  on the Runs pages.
+- **Upgrade:** run `cd upgrade && uv run migrate_all.py`; it adds one column, and
+  every existing Run stays Copied.
+
+### Runs: the P&L page measures shared money once (fork)
+
+- **Fixed: strategies sharing the main Sandbox account were each given its
+  whole capital.** Three strategies on one 5,00,000 account read as 15,00,000
+  of opening capital, so their combined return and drawdown read a third of
+  what they were. Each strategy outside Runs is now measured on the account's
+  one capital, and together they open with it once.
+- **Fixed: choosing the main account with its strategies, or a Run with its
+  strategies, counted their P&L twice.** The combined figures now count each
+  once and the page says which choices were already part of another.
+- **Fixed: "Capital now" added only the last day.** It is now what the window
+  opened with plus everything since, as the account's balance moved.
+- **Changed: gross and net are said apart.** The main Sandbox account is never
+  charged, so its charges are modelled: the page shows Account P&L (what the
+  balance moved by), the charges and whether they were paid or modelled, and
+  the net after them.
+
+### Runs: a reader for the health algo-trading reports (fork)
+
+- **New, not yet on any page:** OpenAlgo can read the small status file an
+  algo-trading runtime writes about its own health
+  (`paper_data/runs_status/<ALGO_PAPER_RUN>.json`) and say healthy, warning,
+  fault or unknown. A runtime is never shown as healthy by default: a missing,
+  late, oversized or malformed file reads as unknown, and says which. No file
+  can make a page fail. The Runs pages start
+  showing it as Health in a later release. The file contract is in
+  `docs/design/63-runs/README.md`.
+
+### Python Strategies: a new upload starts nothing by itself (fork)
+
+- **Changed: a strategy uploaded at Python Strategies is saved stopped.** It no
+  longer starts at its default time on the next weekday. Press Start to run it,
+  in the mode set on its page (Live by default); from then on its schedule
+  starts it on its scheduled days, as before. Strategies uploaded before this
+  release keep their state. This makes room for Runs to give each strategy a
+  schedule of its own.
+- **Known wording:** a new upload reads "Manually stopped - click Start to
+  resume", and its upload message still says it was uploaded with a schedule,
+  although nobody stopped it.
+- **Fixed: a refused action on a strategy's Sandbox account card could look
+  like nothing happened.** Opening, adding money, taking money out and closing
+  now show why they were refused on the card itself, even when Python Strategy
+  alerts are turned off. The card also says capital is at least 10,000, in
+  steps of 1,000.
+
+### Runs: one page for every strategy trading a Sandbox account of its own (fork)
+
+- **New: Runs in the top bar.** `/runs` now lists every Python strategy that
+  trades a Sandbox account of its own, one row each: status, capital, equity,
+  today and in all (gross, charges and net shown apart; both include the open
+  P&L of what it holds now), open positions,
+  trades today and how its last session went. Sortable, with totals, the main
+  Sandbox book for comparison, and every run's equity curve as a share of its
+  capital. "No session today" is shown apart from a session that ran without
+  a trade, and a session that stopped on an error shows the error.
+- **New: a page per run** (`/runs/strategy/<id>`): its money, its settings
+  (its own, inherited from `.env`, or not set), the ledger run name, and tabs
+  for positions, today's orders and trades, trade history, daily P&L (a day
+  that ended holding a position is flagged, since only its closed trades are
+  counted) and every movement of money. The account is opened, funded and
+  closed here; without one, the page lists what opening one needs before you
+  press it.
+- **New: Charge fills,** a checkbox when opening an account, on by default.
+  Cleared, the account's fills are not charged, so its net compares with the
+  main Sandbox book's history, which never is. Fixed once the account opens.
+- **Moved:** the scenario Runs (strategies copied together) are now the
+  Scenarios tab; their pages keep their addresses. Runs and P&L left the
+  profile menu: P&L calendar, Compare scenarios and Accounts are tabs under
+  Runs. A strategy's own account left the Accounts tab for its run page.
+- **Fixed: the Strategy Dashboard ignored a strategy's own account.** A
+  strategy trading an account of its own showed no trades and no P&L there
+  after binding. It now reads the main book before the binding and the
+  account after, closed accounts included. Its net is after modelled charges
+  even for an account opened with Charge fills cleared, so it can differ from
+  the run page's net, which shows what the account actually paid. The capital
+  a strategy is handed when it trades the main book is unchanged: an account's
+  gains and losses stay with the account.
+- **Fixed: a strategy's own account could block its own binding.** The check
+  that refuses binding (or leaving Sandbox mode) while something is held in
+  the main Sandbox book read every book, so a position in a strategy's account,
+  or in another account under the same order name, refused it for nothing. It
+  reads the main book only.
+- **The host now records how a strategy process ended** when it ended without
+  a stop (`last_exited`, `last_exit_code` in its saved settings), for the last
+  session. A process adopted after a restart has no exit code to read.
+- **Not modelled:** a day's open P&L at its close is never stored, so a day
+  that ended holding a position shows its closed trades only. Today's orders
+  and trades are the Sandbox's current session.
+
 ### A Python strategy can trade a Sandbox account of its own, with settings of its own (fork)
 
 - **New: a strategy's own Sandbox account,** opened from its Schedule tab

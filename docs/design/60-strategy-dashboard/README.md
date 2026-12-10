@@ -22,6 +22,15 @@ A name is claimed once, in that order, so the same fills never sit in two rows
 or twice in a combined curve. Research's own session names (`research:`) and
 the Sandbox's square-off (`AUTO_SQUARE_OFF`) are never rows.
 
+A strategy bound to a Sandbox account of its own is read from both books: the
+main book before it was bound, its account after, closed accounts included
+(`strategy_books`). Each book is attributed on its own, so a square-off in one
+never closes a position held in another. Its net is after modelled charges
+like every row, whether or not its account was opened with fills charged; its
+run page shows what the account actually paid. `strategy_capital`, what a run
+in the main book is handed, still reads the main book only: an account's P&L
+stays with the account.
+
 Fills and P&L come from `portfolio/strategy_pnl.py`. That is the same rule the
 Sandbox P&L page's strategy filter and the Python strategy Sandbox days tab use,
 so the three agree:

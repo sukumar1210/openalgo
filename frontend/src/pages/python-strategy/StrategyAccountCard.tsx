@@ -1,12 +1,11 @@
 // pages/python-strategy/StrategyAccountCard.tsx
-// A Sandbox account of the strategy's own. Without one, a strategy in Sandbox
-// mode trades the main Sandbox, where two strategies holding the same stock
-// net into one position. With one, its orders, positions, square-off and the
-// Sandbox's daily loss limit (a share of this account's own capital) are its
-// own, and each run is handed what the account is worth. Opening one sets the
-// strategy to Sandbox mode. Everything here changes only while it is stopped.
+// A strategy's Sandbox account of its own. Strategy accounts are retired: a Run
+// gives a strategy capital of its own, so an unbound strategy is pointed at the
+// Run form, and a strategy still bound keeps adding money, taking it out and
+// closing its account until it is closed. Everything changes only while stopped.
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router'
 import { pythonStrategyApi } from '@/api/python-strategy'
 import {
   AlertDialog,
@@ -36,19 +35,27 @@ function refusal(e: unknown, fallback: string): string {
 export function StrategyAccountCard({
   strategy,
   onChanged,
+  showRunLink = false,
 }: {
-  strategy: PythonStrategy
+  strategy: Pick<PythonStrategy, 'id' | 'name' | 'status' | 'account'>
   onChanged: (account: StrategyAccount | null) => void
+  /** Link to the strategy's run page (off where the card is already on it). */
+  showRunLink?: boolean
 }) {
-  const [label, setLabel] = useState('')
-  const [capital, setCapital] = useState('500000')
   const [amount, setAmount] = useState('')
   const [busy, setBusy] = useState(false)
+  // The last refusal, shown on the card: a toast in the Python Strategy category
+  // is dropped when that category is turned off, and the refusal with it.
+  const [problem, setProblem] = useState<string | null>(null)
+  // A refusal belongs to the state it was refused in: a start, a stop or a new
+  // account makes it stale.
+  useEffect(() => setProblem(null), [strategy.status, strategy.account?.token])
   const running = strategy.status === 'running'
   const account = strategy.account?.status === 'active' ? strategy.account : null
 
   const act = async (work: () => Promise<void>) => {
     try {
+      setProblem(null)
       setBusy(true)
       await work()
     } finally {
@@ -56,16 +63,11 @@ export function StrategyAccountCard({
     }
   }
 
-  const open = () =>
-    act(async () => {
-      try {
-        const opened = await pythonStrategyApi.bindAccount(strategy.id, label, Number(capital))
-        onChanged(opened)
-        showToast.success(`Opened ${opened.label} with ${money(Number(capital))}`, 'pythonStrategy')
-      } catch (e) {
-        showToast.error(refusal(e, 'Could not open the account. Try again.'), 'pythonStrategy')
-      }
-    })
+  const failed = (e: unknown, fallback: string) => {
+    const message = refusal(e, fallback)
+    setProblem(message)
+    showToast.error(message, 'pythonStrategy')
+  }
 
   const fund = (sign: 1 | -1) =>
     act(async () => {
@@ -74,7 +76,7 @@ export function StrategyAccountCard({
         onChanged(updated)
         setAmount('')
       } catch (e) {
-        showToast.error(refusal(e, 'Could not move the money. Try again.'), 'pythonStrategy')
+        failed(e, 'Could not move the money. Try again.')
       }
     })
 
@@ -85,7 +87,7 @@ export function StrategyAccountCard({
         onChanged(null)
         showToast.success('Account closed. It trades the main Sandbox again.', 'pythonStrategy')
       } catch (e) {
-        showToast.error(refusal(e, 'Could not close the account. Try again.'), 'pythonStrategy')
+        failed(e, 'Could not close the account. Try again.')
       }
     })
 
@@ -111,7 +113,7 @@ export function StrategyAccountCard({
             ? 'Stop the strategy to change this.'
             : account
               ? 'It trades only this account: its own money, positions and daily loss limit.'
-              : 'It trades the main Sandbox. Give it an account of its own so its positions never net with another strategy’s. It then runs in Sandbox mode.'}
+              : 'It trades the main Sandbox.'}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -123,15 +125,25 @@ export function StrategyAccountCard({
               {account.starting_capital != null && (
                 <span className="text-muted-foreground">
                   {' '}
-                  (opened with {money(account.starting_capital)})
+                  (opened with {money(account.starting_capital)}
+                  {account.charges === false ? ', fills not charged' : ''})
                 </span>
               )}
             </p>
+            {showRunLink && (
+              <Link
+                to={`/runs/strategy/${encodeURIComponent(strategy.id)}`}
+                className="text-sm font-medium text-primary hover:underline"
+              >
+                Open its run page: positions, orders, trades and P&L
+              </Link>
+            )}
             <div className="flex items-end gap-2">
               <div className="space-y-2">
                 <Label htmlFor="account-amount">Amount</Label>
                 <Input
                   id="account-amount"
+                  aria-describedby={problem ? 'account-card-problem' : undefined}
                   type="number"
                   min={1}
                   step={1000}
@@ -145,14 +157,14 @@ export function StrategyAccountCard({
                 disabled={running || busy || !(Number(amount) > 0)}
                 onClick={() => fund(1)}
               >
-                Add
+                Add money
               </Button>
               <Button
                 variant="outline"
                 disabled={running || busy || !(Number(amount) > 0)}
                 onClick={() => fund(-1)}
               >
-                Take out
+                Take money out
               </Button>
             </div>
             <AlertDialog>
@@ -177,39 +189,17 @@ export function StrategyAccountCard({
             </AlertDialog>
           </>
         ) : (
-          <form
-            className="flex flex-wrap items-end gap-2"
-            onSubmit={(e) => {
-              e.preventDefault()
-              open()
-            }}
-          >
-            <div className="space-y-2">
-              <Label htmlFor="account-label">Name</Label>
-              <Input
-                id="account-label"
-                placeholder="alpha_a_1510"
-                value={label}
-                disabled={running || busy}
-                onChange={(e) => setLabel(e.target.value)}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="account-capital">Capital</Label>
-              <Input
-                id="account-capital"
-                type="number"
-                min={10000}
-                step={1000}
-                value={capital}
-                disabled={running || busy}
-                onChange={(e) => setCapital(e.target.value)}
-              />
-            </div>
-            <Button type="submit" disabled={running || busy || !label || !(Number(capital) > 0)}>
-              {busy ? 'Opening...' : 'Open account'}
+          <div className="space-y-2 text-sm">
+            <p>To trade this strategy with capital of its own, add it to a Run.</p>
+            <Button asChild variant="outline" size="sm">
+              <Link to="/runs/new">Add to a Run</Link>
             </Button>
-          </form>
+          </div>
+        )}
+        {problem && (
+          <p id="account-card-problem" role="alert" className="text-sm text-destructive">
+            {problem}
+          </p>
         )}
       </CardContent>
     </Card>

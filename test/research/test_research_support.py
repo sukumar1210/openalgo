@@ -191,6 +191,46 @@ def test_the_migration_brings_a_populated_backtest_release_database_forward(tmp_
     assert SANDBOX_TABLES <= tables
 
 
+def test_the_migration_gives_every_existing_run_version_the_copy_execution(tmp_path):
+    """A populated research.db from before direct Runs, forced back to the old schema."""
+    import os
+    import sqlite3
+
+    from sqlalchemy import create_engine
+
+    from database.research_db import Base
+
+    path = tmp_path / "research.db"
+    engine = create_engine(f"sqlite:///{path}")
+    Base.metadata.create_all(engine)
+    engine.dispose()
+    with sqlite3.connect(path) as db:
+        db.execute("ALTER TABLE strategy_run_versions DROP COLUMN execution")
+        db.execute(
+            "INSERT INTO strategy_runs (id, owner, name, status, created_at, updated_at) "
+            "VALUES (1, 'u', 'res1', 'active', '2026-12-08 09:00:00', '2026-12-08 09:00:00')"
+        )
+        for number in (1, 2):
+            db.execute(
+                "INSERT INTO strategy_run_versions (run_id, number, effective_from, capital, mode, "
+                "policy, \"limit\", created_at) VALUES (1, ?, '2026-12-0' || ?, 500000, "
+                "'isolated', 'own', 'capital', '2026-12-08 09:00:00')",
+                (number, number),
+            )
+    env = dict(os.environ, RESEARCH_DATABASE_URL=f"sqlite:///{path}")
+
+    pending = _migrate(env, "--status")
+    assert pending.returncode == 1 and "strategy_run_versions.execution" in pending.stdout
+    assert _migrate(env).returncode == 0
+    assert _migrate(env).returncode == 0  # twice: nothing left to do
+    assert "Up to date" in _migrate(env, "--status").stdout
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT execution FROM strategy_run_versions").fetchall() == [
+            ("copy",),
+            ("copy",),
+        ]
+
+
 def test_the_migration_backfills_dataset_facts_from_their_snapshots(tmp_path):
     """Data-derived, guarded, idempotent; a missing snapshot is reported, not invented."""
     import os
@@ -298,3 +338,40 @@ def test_missing_data_is_refused_by_name_and_a_gap_is_never_filled(monkeypatch):
     frames = dataset.load(dataset.DatasetSpec(("AAA",), "NSE", "1m", "2024-01-01", "2024-01-02"))
     assert frames["AAA"]["timestamp"].tolist() == [60, 120, 300], "the gap at 180-240 stays a gap"
     assert (frames["AAA"]["close"] > 0).all()
+
+
+def test_the_migration_adds_the_runs_page_preferences_to_a_populated_database(tmp_path):
+    """A research.db from before the P&L filter, with a Run in it, gains the table and keeps the Run."""
+    import os
+    import sqlite3
+
+    from sqlalchemy import create_engine
+
+    from database.research_db import Base
+
+    path = tmp_path / "research.db"
+    engine = create_engine(f"sqlite:///{path}")
+    Base.metadata.create_all(
+        engine,
+        tables=[t for n, t in Base.metadata.tables.items() if n != "strategy_run_page_preferences"],
+    )
+    engine.dispose()
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "INSERT INTO strategy_runs (id, owner, name, status, created_at, updated_at) "
+            "VALUES (1, 'u', 'res1', 'active', '2026-12-08 09:00:00', '2026-12-08 09:00:00')"
+        )
+    env = dict(os.environ, RESEARCH_DATABASE_URL=f"sqlite:///{path}")
+
+    pending = _migrate(env, "--status")
+    assert pending.returncode == 1 and "strategy_run_page_preferences" in pending.stdout
+    first = _migrate(env)
+    assert first.returncode == 0 and "[CREATE] strategy_run_page_preferences" in first.stdout
+    assert _migrate(env).returncode == 0
+    assert "Up to date" in _migrate(env, "--status").stdout
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT name, status FROM strategy_runs").fetchall() == [
+            ("res1", "active")
+        ]
+        columns = {row[1] for row in db.execute("PRAGMA table_info(strategy_run_page_preferences)")}
+    assert columns == {"owner", "pnl_hidden", "pnl_page_hidden", "updated_at"}

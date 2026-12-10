@@ -7,16 +7,17 @@ believes it holds, and each run's end-of-day position check and its resume
 read a book that is not its own. They also share one .env, so a run's exit
 time and stop cannot differ from its sibling's.
 
-Binding a strategy (POST /python/account/<id>) opens a Sandbox account of
-kind "strategy" at a stated capital and sets the strategy to Sandbox mode. Its
+A strategy bound to a Sandbox account of kind "strategy", at a stated capital,
+is in Sandbox mode. Binding a new one (POST /python/account/<id>) is refused
+now that a Run gives a strategy capital of its own; the accounts opened before
+keep working, and these tests open theirs the way the route used to. Its
 runs are handed that account's key, so its orders, positions, square-off and
 the Sandbox's daily loss limit (a share of its own capital, the main book's
 rule) are its own, and they are handed the account's worth as
 OPENALGO_STRATEGY_CAPITAL. Its own settings (POST /python/settings/<id>) reach
 only its own runs, and only the names in STRATEGY_SETTING_NAMES: a strategy that
 is not bound takes none, and a stored name outside that set refuses the start.
-Binding is refused while the strategy still holds anything in the main Sandbox
-book, and an account lookup that cannot answer is never read as "closed". A
+An account lookup that cannot answer is never read as "closed". A
 strategy that is not bound is launched exactly as before.
 """
 
@@ -100,8 +101,12 @@ def host(monkeypatch, tmp_path, owner):
     monkeypatch.setattr(auth, "get_api_key_for_tradingview", lambda user: REAL_KEY)
     monkeypatch.setattr("sandbox.engines.ensure_running", lambda: None)
     # Flat in the main Sandbox book unless a test says otherwise.
-    monkeypatch.setattr("services.research_hosted_service.open_sandbox_positions", lambda sid: [])
-    monkeypatch.setattr("services.research_hosted_service.open_sandbox_orders", lambda sid: [])
+    monkeypatch.setattr(
+        "services.research_hosted_service.open_sandbox_positions", lambda sid, owner: []
+    )
+    monkeypatch.setattr(
+        "services.research_hosted_service.open_sandbox_orders", lambda sid, owner: []
+    )
     return SimpleNamespace(module=host, configs=configs, owner=owner)
 
 
@@ -115,20 +120,36 @@ def call(app, host, view_name, sid, body=None):
     return status, response.get_json()
 
 
-def bind(app, host, sid, label, capital=500000):
-    status, body = call(app, host, "bind_account_route", sid, {"label": label, "capital": capital})
-    assert status == 200, body
-    return body["account"]
+def bind(app, host, sid, label, capital=500000, charges=True):
+    """A strategy account opened as the retired route did, for the accounts that still exist.
+
+    The route now refuses (test_a_strategy_account_can_no_longer_be_opened); what an
+    account already opened does is what these tests cover.
+    """
+    from sandbox import accounts
+
+    module = host.module
+    owner = host.configs[sid].get("user_id") or host.owner
+    account = accounts.create(owner, label, capital, "strategy", charges=charges)
+    binding = {"account_token": account["token"], "mode": module.SANDBOX, "user_id": owner}
+    assert module._update_config(sid, binding, pop=("env",))
+    with app.test_request_context():
+        return module._account_view(module.get_strategy_config(sid))
+
+
+def run_key(host, sid) -> str:
+    """The OPENALGO_API_KEY a run of ``sid`` is handed."""
+    config = host.configs[sid]
+    key, refusal = host.module._strategy_api_key(sid, config, host.module.Path(config["file_path"]))
+    assert refusal is None, refusal
+    return key
 
 
 def principal_of(host, sid) -> str:
     """Where an order placed with the key this strategy's run is handed lands."""
     from sandbox import accounts
 
-    config = host.configs[sid]
-    key, refusal = host.module._strategy_api_key(sid, config, host.module.Path(config["file_path"]))
-    assert refusal is None, refusal
-    token = account_token(key)
+    token = account_token(run_key(host, sid))
     return accounts.principal_for(host.owner, token) if token else host.owner
 
 
@@ -227,21 +248,18 @@ def test_funds_can_be_added_and_taken_out_only_from_what_is_free(app, host, monk
     assert status == 200 and body["account"]["equity"] == 500000.0
 
 
-def test_labels_are_plain_and_unique_among_open_accounts(app, host):
-    for bad in ("Alpha A", "", "_x", "a" * 41, "alpha-a"):
-        status, _ = call(
-            app, host, "bind_account_route", "alpha_1510", {"label": bad, "capital": 500000}
-        )
-        assert status == 400, bad
-    bind(app, host, "alpha_1510", "alpha_a_1510")
+def test_a_strategy_account_can_no_longer_be_opened(app, host):
+    from database.sandbox_db import SandboxAccount
+
+    before = dict(host.configs["alpha_1510"])
     status, body = call(
-        app, host, "bind_account_route", "res1_1510", {"label": "alpha_a_1510", "capital": 500000}
+        app, host, "bind_account_route", "alpha_1510", {"label": "alpha_a_1510", "capital": 500000}
     )
-    assert status == 409 and "already named" in body["message"]
-    status, _ = call(
-        app, host, "bind_account_route", "res1_1510", {"label": "res1_1510", "capital": 5000}
-    )
-    assert status == 400, "below the minimum capital"
+    assert status == 410
+    assert body["message"] == host.module.ACCOUNT_RETIRED
+    assert "Run" in body["message"]
+    assert host.configs["alpha_1510"] == before, "the strategy was changed"
+    assert SandboxAccount.query.filter_by(owner=host.owner).count() == 0, "an account was opened"
 
 
 def test_a_bound_strategy_stays_in_the_sandbox_with_its_account(app, host, monkeypatch):
@@ -250,10 +268,6 @@ def test_a_bound_strategy_stays_in_the_sandbox_with_its_account(app, host, monke
     assert status == 409 and body["error_code"] == "ACCOUNT_BOUND"
     status, body = call(app, host, "delete_strategy", "alpha_1510")
     assert status == 409 and body["error_code"] == "ACCOUNT_OPEN"
-    status, _ = call(
-        app, host, "bind_account_route", "alpha_1510", {"label": "again", "capital": 500000}
-    )
-    assert status == 409, "a second account"
 
     host.configs["alpha_1510"]["is_running"] = True
     for view, body in (
@@ -514,42 +528,7 @@ def test_an_account_status_this_version_does_not_know_is_unavailable_not_closed(
     db_session.commit()
 
 
-# ---------------------------------------------------------------- binding from the main book
-
-
-@pytest.mark.parametrize(
-    "positions, orders",
-    [
-        ([{"symbol": "RELIANCE"}], []),
-        ([], [{"symbol": "SBIN", "orderid": "1", "exchange": "NSE", "status": "open"}]),
-    ],
-)
-def test_PLANTED_binding_is_refused_while_the_main_book_holds_anything(
-    app, host, monkeypatch, positions, orders
-):
-    from database.sandbox_db import SandboxAccount
-
-    monkeypatch.setattr(
-        "services.research_hosted_service.open_sandbox_positions", lambda sid: positions
-    )
-    monkeypatch.setattr("services.research_hosted_service.open_sandbox_orders", lambda sid: orders)
-    status, body = call(
-        app, host, "bind_account_route", "alpha_1510", {"label": "alpha_a_1510", "capital": 500000}
-    )
-    assert status == 409 and body["error_code"] == "MAIN_BOOK_NOT_FLAT"
-    assert "account_token" not in host.configs["alpha_1510"]
-    assert SandboxAccount.query.filter_by(owner=host.owner).count() == 0, "an account was opened"
-
-
-def test_binding_is_refused_when_the_main_book_cannot_be_read(app, host, monkeypatch):
-    def unreadable(sid):
-        raise RuntimeError("database is locked")
-
-    monkeypatch.setattr("services.research_hosted_service.open_sandbox_positions", unreadable)
-    status, _ = call(
-        app, host, "bind_account_route", "alpha_1510", {"label": "alpha_a_1510", "capital": 500000}
-    )
-    assert status == 503 and "account_token" not in host.configs["alpha_1510"]
+# ---------------------------------------------------------------- the main book
 
 
 def test_resting_orders_are_found_by_the_strategys_order_names(owner, monkeypatch):
@@ -568,7 +547,7 @@ def test_resting_orders_are_found_by_the_strategys_order_names(owner, monkeypatc
         )  # fmt: skip
     db_session.commit()
     try:
-        found = hosted.open_sandbox_orders("alpha")
+        found = hosted.open_sandbox_orders("alpha", owner=owner)
         assert sorted(o["status"] for o in found) == ["open", "trigger pending"]
     finally:
         SandboxOrders.query.filter_by(strategy=tag).delete()
@@ -594,10 +573,6 @@ def test_PLANTED_an_unavailable_account_is_never_read_as_closed(app, host, monke
         app, host, "set_settings_route", "alpha_1510", {"env": {"ALGO_SHADOW": "0"}}
     )
     assert status == 503 and "turned off" in body["message"]
-    status, _ = call(
-        app, host, "bind_account_route", "alpha_1510", {"label": "second", "capital": 500000}
-    )
-    assert status == 503, "a second account would lose track of the first"
     config = host.configs["alpha_1510"]
     key, refusal = host.module._strategy_api_key(
         "alpha_1510", config, host.module.Path(config["file_path"])
@@ -635,55 +610,187 @@ def test_unbound_strategies_are_launched_exactly_as_before(host):
     assert host.module._strategy_settings(config) == {}
 
 
-# ---------------------------------------------------------------- the analyzer interlock
+# ---------------------------------------------------------------- the API, as a run calls it
+
+#: The broker the owner's login stands in as. No plugin has this name, so a request
+#: that left the Sandbox fails at the broker import and never reaches a real broker.
+NO_BROKER = "no-such-broker"
 
 
-def test_PLANTED_the_analyzer_interlock_passes_under_an_account_key(app, host, monkeypatch):
-    """algo-trading's interlock asks analyzerstatus with the key its run was handed."""
+@pytest.fixture
+def owner_key(host, monkeypatch):
+    """The owner's real API key, stored, and the one the host derives its runs' keys from."""
+    import database.auth_db as auth_db
+    from database.auth_db import ApiKeys, upsert_api_key
+
+    auth_db.init_db()
+    real = uuid.uuid4().hex + uuid.uuid4().hex
+    upsert_api_key(host.owner, real)
+    monkeypatch.setattr(auth_db, "get_api_key_for_tradingview", lambda user: real)
+    yield real
+    auth_db.db_session.query(ApiKeys).filter_by(user_id=host.owner).delete()
+    auth_db.db_session.commit()
+    auth_db.db_session.remove()
+
+
+@pytest.fixture
+def analyzer_tables(monkeypatch):
+    """The tables analyzerstatus counts, on the auth database's engine.
+
+    An earlier test module may have bound analyzer_db and apilog_db to :memory: at import.
+    """
     import database.analyzer_db as analyzer_db
     import database.apilog_db as apilog_db
     import database.auth_db as auth_db
-    from database.auth_db import ApiKeys, upsert_api_key, verify_api_key
+
+    originals = {module: module.engine for module in (analyzer_db, apilog_db)}
+    for module in originals:
+        monkeypatch.setattr(module, "engine", auth_db.engine)
+        module.db_session.configure(bind=auth_db.engine)
+        module.init_db()
+    yield
+    for module, engine in originals.items():
+        module.db_session.remove()
+        module.db_session.configure(bind=engine)
+
+
+def test_PLANTED_the_analyzer_interlock_passes_under_an_account_key(
+    app, host, owner_key, analyzer_tables, monkeypatch
+):
+    """algo-trading's interlock asks analyzerstatus with the key its run was handed."""
+    from database.auth_db import verify_api_key
     from services import analyzer_service
 
-    # Bind analyzer_db and apilog_db to the auth database engine in case an earlier
-    # test module bound them to :memory: at import time.
-    orig_analyzer_engine = analyzer_db.engine
-    orig_apilog_engine = apilog_db.engine
-    monkeypatch.setattr(analyzer_db, "engine", auth_db.engine)
-    monkeypatch.setattr(apilog_db, "engine", auth_db.engine)
-    analyzer_db.db_session.configure(bind=auth_db.engine)
-    apilog_db.db_session.configure(bind=auth_db.engine)
+    bind(app, host, "alpha_1510", "alpha_a_1510")
+    key = run_key(host, "alpha_1510")
+    assert account_token(key) == host.configs["alpha_1510"]["account_token"]
+    assert verify_api_key(key) == verify_api_key(owner_key) == host.owner
+    monkeypatch.setattr(analyzer_service, "get_analyze_mode", lambda: True)
+    monkeypatch.setattr(
+        analyzer_service,
+        "get_auth_token_broker",
+        lambda k: ("token", "fyers") if verify_api_key(k) else (None, None),
+    )
+    for k in (owner_key, key):
+        ok, response, status = analyzer_service.get_analyzer_status({"apikey": k}, api_key=k)
+        assert (ok, status) == (True, 200) and response["data"]["analyze_mode"] is True
 
-    auth_db.init_db()
-    analyzer_db.init_db()  # analyzerstatus counts its log rows
-    apilog_db.init_db()
-    real = uuid.uuid4().hex + uuid.uuid4().hex
-    upsert_api_key(host.owner, real)
 
-    monkeypatch.setattr(auth_db, "get_api_key_for_tradingview", lambda user: real)
-    try:
-        bind(app, host, "alpha_1510", "alpha_a_1510")
-        config = host.configs["alpha_1510"]
-        key, _ = host.module._strategy_api_key(
-            "alpha_1510", config, host.module.Path(config["file_path"])
-        )
-        assert account_token(key) == config["account_token"]
-        assert verify_api_key(key) == verify_api_key(real) == host.owner
-        monkeypatch.setattr(analyzer_service, "get_analyze_mode", lambda: True)
-        monkeypatch.setattr(
-            analyzer_service,
-            "get_auth_token_broker",
-            lambda k: ("token", "fyers") if verify_api_key(k) else (None, None),
-        )
-        for k in (real, key):
-            ok, response, status = analyzer_service.get_analyzer_status({"apikey": k}, api_key=k)
-            assert (ok, status) == (True, 200) and response["data"]["analyze_mode"] is True
-    finally:
-        auth_db.db_session.query(ApiKeys).filter_by(user_id=host.owner).delete()
-        auth_db.db_session.commit()
-        auth_db.db_session.remove()
-        analyzer_db.db_session.remove()
-        apilog_db.db_session.remove()
-        analyzer_db.db_session.configure(bind=orig_analyzer_engine)
-        apilog_db.db_session.configure(bind=orig_apilog_engine)
+class AnalyzerSwitch:
+    """The platform's Analyzer switch as get_analyze_mode's cache holds it (test_strategy_mode.py)."""
+
+    def __init__(self, on):
+        self.on = on
+        self.generation = 0
+
+    def get(self, key, default=None):
+        return self.on if key == "analyze_mode" else default
+
+
+@pytest.fixture
+def api(owner_key, analyzer_tables, market, monkeypatch):
+    """The /api/v1 blueprint the platform serves, called over HTTP, with Analyzer mode OFF.
+
+    The owner's broker login is the one stand-in: a verified key resolves to a
+    broker that does not exist, so a request that left the Sandbox fails loudly.
+    """
+    from database import settings_db
+    from database.auth_db import verify_api_key
+    from restx_api import api_v1_bp
+    from services import (
+        analyzer_service,
+        funds_service,
+        orderbook_service,
+        orderstatus_service,
+        place_order_service,
+        positionbook_service,
+        tradebook_service,
+    )
+
+    def owners_login(key):
+        return ("broker-token", NO_BROKER) if verify_api_key(key) else (None, None)
+
+    for service in (
+        analyzer_service,
+        funds_service,
+        orderbook_service,
+        orderstatus_service,
+        place_order_service,
+        positionbook_service,
+        tradebook_service,
+    ):
+        monkeypatch.setattr(service, "get_auth_token_broker", owners_login)
+    monkeypatch.setattr(settings_db, "_settings_cache", AnalyzerSwitch(False))
+    flask_app = Flask(__name__)
+    flask_app.register_blueprint(api_v1_bp)
+    client = flask_app.test_client()
+
+    def post(path, key, **body):
+        response = client.post(f"/api/v1/{path}", json={"apikey": key, **body})
+        release_sessions()
+        return response.status_code, response.get_json()
+
+    return post
+
+
+def test_PLANTED_a_runs_api_calls_reach_only_its_own_account(app, host, owner_key, api):
+    """Two bound runs over HTTP, as the SDK calls OpenAlgo: each sees only its own account.
+
+    placeorder, orderstatus, orderbook, tradebook, positionbook, funds and
+    analyzer, with the key each run is handed and Analyzer mode off. Each order
+    lands in its own account and in no other book; each run's answers hold its
+    own order and never the other run's; the main Sandbox book stays empty.
+    """
+    from database.sandbox_db import SandboxOrders
+    from sandbox import accounts
+
+    bind(app, host, "alpha_1510", "alpha_a_1510")
+    bind(app, host, "res1_1510", "res1_1510")
+    runs = {"alpha_1510": 10, "res1_1510": 3}  # quantities, so neither can pass for the other
+    keys = {sid: run_key(host, sid) for sid in runs}
+    principals = {sid: principal_of(host, sid) for sid in runs}
+    assert len({*principals.values(), host.owner}) == 3
+
+    placed = {}
+    for sid, quantity in runs.items():
+        status, body = api(
+            "placeorder", keys[sid], strategy="e2e", symbol="RELIANCE", exchange="BSE",
+            action="BUY", quantity=str(quantity), pricetype="MARKET", product="CNC",
+        )  # fmt: skip
+        assert (status, body.get("mode")) == (200, "analyze"), body
+        placed[sid] = body["orderid"]
+    rows = {
+        sid: SandboxOrders.query.filter_by(orderid=oid).one().user_id for sid, oid in placed.items()
+    }
+    assert rows == principals, "an order landed outside its own account"
+    assert SandboxOrders.query.filter_by(user_id=host.owner).count() == 0
+    release_sessions()
+
+    for sid, other in (("alpha_1510", "res1_1510"), ("res1_1510", "alpha_1510")):
+        key, quantity = keys[sid], runs[sid]
+        status, body = api("orderstatus", key, strategy="e2e", orderid=placed[sid])
+        assert status == 200 and body["data"]["order_status"] == "complete", body
+        status, body = api("orderstatus", key, strategy="e2e", orderid=placed[other])
+        assert status == 404, f"{sid} read the other run's order: {body}"
+
+        status, body = api("orderbook", key)
+        assert status == 200 and [o["orderid"] for o in body["data"]["orders"]] == [placed[sid]]
+        status, body = api("tradebook", key)
+        assert status == 200 and [t["orderid"] for t in body["data"]] == [placed[sid]]
+
+        status, body = api("positionbook", key)
+        assert status == 200, body
+        assert [(p["symbol"], int(p["quantity"])) for p in body["data"]] == [("RELIANCE", quantity)]
+
+        status, body = api("funds", key)
+        assert status == 200, body
+        margin = float(ENTRY * quantity)  # CNC: the whole notional
+        charges = float(accounts.day_charges(principals[sid], accounts._today()))
+        assert float(body["data"]["utiliseddebits"]) == margin
+        assert float(body["data"]["availablecash"]) == 500000 - margin - charges
+
+        status, body = api("analyzer", key)
+        assert status == 200 and body["data"]["analyze_mode"] is True, body
+
+    status, body = api("positionbook", sandbox_key_for(owner_key))
+    assert status == 200 and body["data"] == [], "the main Sandbox book holds a run's position"

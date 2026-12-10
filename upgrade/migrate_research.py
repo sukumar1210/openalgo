@@ -88,6 +88,14 @@ The Runs release (fork) adds ``strategy_runs``, ``strategy_run_versions``,
 new tables, empty for every existing database, which is the truth: there were
 no Runs before.
 
+The direct Runs release adds ``strategy_run_versions.execution`` (NOT NULL
+DEFAULT 'copy'): every Run before it was copied, which is exactly what the
+default says. Nothing existing is rewritten.
+
+The P&L filter release adds ``strategy_run_page_preferences``: one row per
+operator, written only when they hide a line or the P&L page. A new, empty
+table is the truth for every existing database: nothing was hidden before.
+
 This migration is idempotent - safe to run multiple times.
 
 Usage:

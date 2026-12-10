@@ -30,6 +30,7 @@ from datetime import UTC, date, datetime
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     Column,
     DateTime,
     Float,
@@ -624,6 +625,10 @@ class StrategyRunVersion(Base):
     limit = Column(String(10), nullable=False)  # capital or fixed
     #: A member's day ends when its loss reaches this share of its capital; None for no limit.
     loss_limit_pct = Column(Float, nullable=True)
+    #: copy (each configuration runs once as a source and its fills are copied
+    #: in) or direct (each member trades the Run's account itself). Fixed for the
+    #: Run's life; every Run before direct Runs is copy.
+    execution = Column(String(10), nullable=False, default="copy", server_default="copy")
     created_at = Column(DateTime, nullable=False, default=utc_now)
 
 
@@ -754,6 +759,24 @@ class StrategyRunBacktest(Base):
     result = Column(JSON, nullable=True)
     created_at = Column(DateTime, nullable=False, default=utc_now)
     finished_at = Column(DateTime, nullable=True)
+
+
+class RunsPagePreference(Base):
+    """How the operator has set up the Runs pages: kept on the server, so a reload or another device shows the same.
+
+    A presentation choice only: hiding a line or the P&L page changes what the
+    pages show, never what the API answers or any record.
+    """
+
+    __tablename__ = "strategy_run_page_preferences"
+
+    owner = Column(String(255), primary_key=True)
+    #: Keys of the P&L page's lines the operator unselected ("run:3", "main",
+    #: "python:<id>"). A line that appears later is not here, so it is shown.
+    pnl_hidden = Column(JSON, nullable=False, default=list)
+    #: The P&L page taken off the Runs tabs, with a card to bring it back.
+    pnl_page_hidden = Column(Boolean, nullable=False, default=False, server_default=text("0"))
+    updated_at = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)
 
 
 @event.listens_for(ResearchStrategyVersion, "before_update")

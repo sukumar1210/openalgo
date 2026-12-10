@@ -6,13 +6,13 @@ Supports: Windows, Linux, macOS
 Note: Each strategy runs in a separate process for complete isolation
 """
 
+import filecmp
 import functools
 import json
 import logging
 import os
 import platform
 import queue
-import re
 import shutil
 import signal
 import subprocess
@@ -59,8 +59,10 @@ from utils.session import check_session_validity
 from utils.shutdown import register_shutdown_hook
 from utils.strategy_mode import (
     MODES,
+    RUN_MEMBER_KIND,
     SANDBOX,
     SOURCE_KIND,
+    is_run_entry,
     is_source_config,
     mode_of,
     sandbox_key_for,
@@ -486,7 +488,7 @@ def verify_strategy_ownership(strategy_id, user_id, return_config=False):
     config = get_strategy_config(strategy_id)
     if config is None:
         return False, (jsonify({"status": "error", "message": "Strategy not found"}), 404)
-    if is_source_config(config):
+    if is_run_entry(config):
         return False, (
             jsonify(
                 {
@@ -816,8 +818,16 @@ STRATEGY_SETTING_NAMES = frozenset(
 )
 #: Longer than any value those five take (a model name, a run label, HH:MM, a percentage, 0/1).
 STRATEGY_SETTING_VALUE_MAX = 256
+#: Why a direct Run's member is not started: its Run has not let it in today.
+RUN_DAY_REFUSAL = (
+    "Its Run has not let this strategy in today. It is let in when the Run opens for the "
+    "day, or when Start is pressed on a paused Run."
+)
 #: A strategy account's label: what its pages and algo-trading's run declarations call it.
-ACCOUNT_LABEL = re.compile(r"[a-z0-9][a-z0-9_]{0,39}")
+ACCOUNT_RETIRED = (
+    "A strategy can no longer be given a Sandbox account of its own. Add it to a Run to "
+    "trade it with capital of its own."
+)
 
 
 class StrategySettingsError(ValueError):
@@ -992,6 +1002,7 @@ def _account_view(config: dict) -> dict | None:
         "label": account["label"],
         "status": account["status"],
         "starting_capital": account["starting_capital"],
+        "charges": account["charges"],
         "equity": float(value) if value is not None else None,
     }
 
@@ -1022,7 +1033,13 @@ def _capital_env(strategy_id: str, config: dict) -> dict[str, str]:
         bound = _bound_account(config)
         if bound.state is not AccountState.OPEN:
             raise accounts.AccountError(_not_open_refusal(bound))
-        return {"OPENALGO_STRATEGY_CAPITAL": f"{float(accounts.equity(bound.principal)):.2f}"}
+        env = {"OPENALGO_STRATEGY_CAPITAL": f"{float(accounts.equity(bound.principal)):.2f}"}
+        if config.get("kind") == RUN_MEMBER_KIND:
+            # One script can be a member of several Runs at once, as sources can.
+            state = SOURCE_STATE_DIR / strategy_id
+            state.mkdir(parents=True, exist_ok=True)
+            env["OPENALGO_STATE_DIR"] = str(state.absolute())
+        return env
 
     capital = strategy_capital(
         config.get("user_id") or "", strategy_id, config, get_ist_time().date()
@@ -1040,8 +1057,15 @@ def _strategy_api_key(strategy_id: str, config: dict, file_path: Path):
     refused: it could reach the broker with it.
 
     A strategy bound to an account of its own is checked first, before the key
-    is looked up, so a refusal names the real cause.
+    is looked up, so a refusal names the real cause. Before that, a direct Run's
+    member starts only on a day its Run let it in: every start path (the
+    scheduled start, the market-hours enforcer, the restore pass, the pending
+    pass, a start from the Run) comes through here, under PROCESS_LOCK.
     """
+    if config.get("kind") == RUN_MEMBER_KIND and config.get("run_day") != (
+        get_ist_time().date().isoformat()
+    ):
+        return None, RUN_DAY_REFUSAL
     bound = _bound_account(config)
     if bound.state is not AccountState.UNBOUND:
         if mode_of(config) != SANDBOX:
@@ -1762,11 +1786,18 @@ def cleanup_dead_processes():
                 # Close log file handle safely
                 close_log_handle_safely(info)
 
+        ended_at = get_ist_time().isoformat()
         for strategy_id in dead_strategies:
-            del RUNNING_STRATEGIES[strategy_id]
+            process = RUNNING_STRATEGIES.pop(strategy_id)["process"]
             if strategy_id in STRATEGY_CONFIGS:
                 STRATEGY_CONFIGS[strategy_id]["is_running"] = False
                 STRATEGY_CONFIGS[strategy_id]["pid"] = None
+                # It ended on its own, not by a stop: how, for the Runs pages' last session.
+                # A process adopted after a restart (psutil) has no exit code to read.
+                STRATEGY_CONFIGS[strategy_id]["last_exited"] = ended_at
+                STRATEGY_CONFIGS[strategy_id]["last_exit_code"] = (
+                    process.poll() if isinstance(process, subprocess.Popen) else None
+                )
 
         # Also check STRATEGY_CONFIGS for stale is_running flags
         # (e.g., after app restart, RUNNING_STRATEGIES is empty but config has is_running=True)
@@ -2423,17 +2454,27 @@ def add_source(
     schedule: dict,
     symbols: list,
     account_token: str,
-    reference_capital: float,
+    reference_capital: float | None = None,
+    kind: str = SOURCE_KIND,
+    env: dict | None = None,
+    run_day: str | None = None,
+    run_id: int | None = None,
+    seat: str | None = None,
 ) -> None:
-    """Run a Run's source: a pinned copy of a script, trading its own Sandbox account.
+    """Run a Run's entry: a pinned copy of a script, trading a Sandbox account of the Run's.
 
-    services/run_service.py calls this once per strategy configuration. The
-    copy is the version the Run pinned, never the script the trader edits, and
-    it is scheduled like any strategy. Inside its window today it starts at
-    once rather than waiting for tomorrow's start.
+    services/run_service.py calls this once per strategy configuration of a
+    copied Run (a source, at its reference capital) and once per member of a
+    direct Run each day it lets the member in (kind RUN_MEMBER_KIND, with the
+    member's settings, ``run_day``, the ISO date it was let in, and the Run and
+    seat it belongs to). The copy is the version the Run pinned, never the
+    script the trader edits, and is rewritten whenever its bytes differ, so a
+    newly pinned version reaches the process. It is scheduled like any strategy.
+    Inside its window today it starts at once rather than waiting for tomorrow's
+    start.
     """
     target = STRATEGIES_DIR / f"{host_id}.py"
-    if not target.exists():
+    if not target.exists() or not filecmp.cmp(script_file, target, shallow=False):
         STRATEGIES_DIR.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(script_file, target)
     fields = {
@@ -2446,34 +2487,66 @@ def add_source(
         "schedule_stop": schedule.get("stop"),
         "schedule_days": list(schedule.get("days") or []),
         "mode": SANDBOX,
-        "kind": SOURCE_KIND,
+        "kind": kind,
         "account_token": account_token,
-        "reference_capital": float(reference_capital),
         "symbols": list(symbols),
     }
+    cleared = ["manually_stopped"]
+    if kind == RUN_MEMBER_KIND:
+        fields.update(env=dict(env or {}), run_day=run_day, run_id=run_id, seat=seat)
+        cleared += ["is_error", "error_message", "error_time"]  # a refused start's mark
+    else:
+        fields["reference_capital"] = float(reference_capital)
     with PROCESS_LOCK:
         config = STRATEGY_CONFIGS.setdefault(
             host_id,
             {"is_running": False, "created_at": get_ist_time().isoformat()},
         )
         config.update(fields)
-        config.pop("manually_stopped", None)
+        for key in cleared:
+            config.pop(key, None)
     save_configs()
     schedule_strategy(host_id, schedule["start"], schedule.get("stop"), fields["schedule_days"])
     if is_within_schedule_time(host_id):
         scheduled_start_strategy(host_id)
 
 
-def remove_source(host_id: str) -> None:
-    """Stop and forget a Run's source; its pinned copy goes with it."""
+def run_member_entries(run_id: int) -> list[tuple[str, dict]]:
+    """A direct Run's member entries, as (host id, a copy of its config)."""
+    return [
+        (sid, config)
+        for sid, config in _copy_strategy_configs()
+        if config.get("kind") == RUN_MEMBER_KIND and config.get("run_id") == run_id
+    ]
+
+
+def clear_run_day(host_id: str) -> bool:
+    """Take back a member's day stamp, so nothing starts it until its Run lets it in again.
+
+    False, changing nothing, when the entry is gone.
+    """
+    return _update_config(host_id, {"run_day": None})
+
+
+def remove_source(host_id: str) -> bool:
+    """Stop and forget a Run's entry; its pinned copy goes with it. True when it is gone.
+
+    A process that would not stop keeps its entry, unscheduled and with no day
+    stamp, so it can still be found and stopped, and False says so: forgetting
+    it would leave a live process trading an account that nothing tracks.
+    """
     if get_strategy_config(host_id) is None:
-        return
-    stop_strategy_process(host_id)
+        return True
+    stopped, _message = stop_strategy_process(host_id)
     unschedule_strategy(host_id)
+    if not stopped and _strategy_may_still_be_running(host_id):
+        _update_config(host_id, {"run_day": None})
+        return False
     with PROCESS_LOCK:
         STRATEGY_CONFIGS.pop(host_id, None)
     save_configs()
     (STRATEGIES_DIR / f"{host_id}.py").unlink(missing_ok=True)
+    return True
 
 
 def unschedule_strategy(strategy_id):
@@ -2678,6 +2751,9 @@ def new_strategy():
                     "schedule_start": schedule_start,
                     "schedule_stop": schedule_stop,
                     "schedule_days": schedule_days,
+                    # Fork: an upload starts nothing until Start is pressed. A Run gives
+                    # each membership a schedule of its own (docs/design/63-runs/README.md).
+                    "manually_stopped": True,
                 }
             save_configs()
 
@@ -2990,7 +3066,7 @@ def set_mode_route(strategy_id):
         try:
             from services.research_hosted_service import open_sandbox_positions
 
-            held = open_sandbox_positions(strategy_id)
+            held = open_sandbox_positions(strategy_id, owner=config.get("user_id") or user_id)
         except Exception:
             logger.exception(
                 "Python strategy %s: could not read its Sandbox positions", strategy_id
@@ -3175,112 +3251,15 @@ def _account_refusal(e: Exception):
     return jsonify({"status": "error", "message": str(e)}), 400
 
 
-def _main_book_refusal(strategy_id: str):
-    """A refusal while the strategy still holds anything in the main Sandbox book, else None.
-
-    Once bound, its runs read only its own account. A position or a resting order
-    left in the main book would keep working there with nothing watching it, and a
-    CNC or NRML position would never be squared off.
-    """
-    try:
-        from services.research_hosted_service import open_sandbox_orders, open_sandbox_positions
-
-        held = open_sandbox_positions(strategy_id)
-        resting = open_sandbox_orders(strategy_id)
-    except Exception:
-        logger.exception("Python strategy %s: could not read its Sandbox book", strategy_id)
-        return jsonify(
-            {
-                "status": "error",
-                "message": "Could not check what this strategy holds in the Sandbox, so no "
-                "account was opened. Try again in a moment.",
-            }
-        ), 503
-    if not held and not resting:
-        return None
-    names = ", ".join(sorted({p["symbol"] for p in held} | {o["symbol"] for o in resting}))
-    return jsonify(
-        {
-            "status": "error",
-            "message": f"This strategy still holds positions or open orders in the Sandbox in "
-            f"{names}. Close or cancel them first: once it trades its own account, it would no "
-            "longer see them.",
-            "error_code": "MAIN_BOOK_NOT_FLAT",
-        }
-    ), 409
-
-
 @python_strategy_bp.route("/account/<strategy_id>", methods=["POST"])
 @check_session_validity
 def bind_account_route(strategy_id):
-    """Give a strategy a Sandbox account of its own, opened with the capital given.
+    """Refused: a strategy no longer gets a Sandbox account of its own.
 
-    From then on the strategy runs in Sandbox mode and trades only that account:
-    its own funds, orders, positions, square-off and the Sandbox's daily loss
-    limit, measured on its own capital. It is handed the account's worth as
-    OPENALGO_STRATEGY_CAPITAL.
+    A Run is how a strategy trades capital of its own now. Accounts opened before
+    keep working: their money moves and closing are the routes below.
     """
-    config, refusal = _stopped_strategy(strategy_id, "Sandbox account")
-    if refusal:
-        return refusal
-    from sandbox import accounts
-
-    bound = _bound_account(config)
-    if bound.state is AccountState.OPEN:
-        return jsonify(
-            {"status": "error", "message": "This strategy already has its own Sandbox account."}
-        ), 409
-    if bound.state is AccountState.UNAVAILABLE:
-        # Binding again would open a second account and lose track of the first.
-        return jsonify({"status": "error", "message": bound.unavailable_because}), 503
-    body = request.get_json(silent=True) or {}
-    label = str(body.get("label") or "").strip()
-    try:
-        capital = float(body.get("capital"))
-    except (TypeError, ValueError):
-        capital = 0.0
-    if not ACCOUNT_LABEL.fullmatch(label):
-        return jsonify(
-            {
-                "status": "error",
-                "message": "Name the account with lowercase letters, digits and underscores, "
-                "up to 40, starting with a letter or digit.",
-            }
-        ), 400
-    if not capital >= MIN_CAPITAL:
-        return jsonify(
-            {"status": "error", "message": f"Enter a capital of at least Rs {MIN_CAPITAL:,}."}
-        ), 400
-    held_refusal = _main_book_refusal(strategy_id)
-    if held_refusal:
-        return held_refusal
-    from database.sandbox_db import SandboxAccount
-
-    # One owner for the account and for every later lookup of it: a legacy strategy
-    # with no owner recorded takes the session user's, written below with the binding.
-    owner = config.get("user_id") or session.get("user")
-    if SandboxAccount.query.filter_by(
-        owner=owner, kind="strategy", label=label, status="active"
-    ).first():
-        return jsonify(
-            {"status": "error", "message": f"An open Sandbox account is already named {label}."}
-        ), 409
-    try:
-        account = accounts.create(owner, label, capital, "strategy")
-    except accounts.AccountError as e:
-        return _account_refusal(e)
-    binding = {"account_token": account["token"], "mode": SANDBOX, "user_id": owner}
-    # Settings belonged to the account before this one (closed elsewhere); a new account starts with none.
-    if not _update_config(strategy_id, binding, pop=("env",)):
-        accounts.close(account["principal"])  # opened a moment ago: holds nothing
-        return jsonify({"status": "error", "message": "Strategy not found"}), 404
-    from sandbox.engines import ensure_running
-
-    ensure_running()  # its resting orders fill and it is squared off with Analyzer mode off
-    logger.info("Python strategy %s bound to Sandbox account %s", strategy_id, label)
-    return jsonify(
-        {"status": "success", "account": _account_view(get_strategy_config(strategy_id))}
-    )
+    return jsonify({"status": "error", "message": ACCOUNT_RETIRED}), 410
 
 
 @python_strategy_bp.route("/account/<strategy_id>/funds", methods=["POST"])
@@ -3902,6 +3881,15 @@ def _capital_today(strategy_id: str, config: dict) -> float | None:
         return None
 
 
+def strategy_status(config: dict) -> tuple[str, str]:
+    """A strategy's status and its message, as its pages show it: running, error, or its schedule's state."""
+    if config.get("is_running"):
+        return "running", "Running"
+    if config.get("error_message"):
+        return "error", config["error_message"]
+    return get_schedule_status(config)
+
+
 def _symbol_list_of(config: dict, lists: dict) -> dict | None:
     """The strategy's chosen list, as its pages show it."""
     chosen = lists.get(config.get("symbol_list") or "")
@@ -3921,17 +3909,9 @@ def api_get_strategies():
     # Copies taken in one hold, so the answer is one moment and a strategy
     # created or deleted while it is built cannot break the loop.
     for strategy_id, config in _copy_strategy_configs():
-        if is_source_config(config):
-            continue  # a Run's source, shown with its Run
-        # Determine status with detailed schedule info
-        if config.get("is_running"):
-            status = "running"
-            status_message = "Running"
-        elif config.get("error_message"):
-            status = "error"
-            status_message = config.get("error_message")
-        else:
-            status, status_message = get_schedule_status(config)
+        if is_run_entry(config):
+            continue  # a Run's source or member, shown with its Run
+        status, status_message = strategy_status(config)
 
         strategies.append(
             {

@@ -66,6 +66,11 @@ can run at once), `OPENALGO_SYMBOLS` (its frozen symbols) and an account key.
 Its `STRATEGY_NAME` is `<name> #<6 hex>` and never changes during a day.
 Sources do not appear in /python and its routes refuse them.
 
+A strategy uploaded at /python is saved stopped (`manually_stopped`): it keeps
+its schedule, as upstream's mandatory scheduler requires, but nothing starts it
+until Start is pressed on its page. A Run never starts a library entry; it runs
+its own pinned copies, so an upload must not start by itself either.
+
 After every fill in a source's account, each member's account gets one MARKET
 order for the difference between the position it should hold (the source's,
 scaled to its capital and rounded toward zero, within its limit) and the one
@@ -113,10 +118,37 @@ for, each with its totals, and all of them added up by day.
 | `from`, `to` | Inclusive dates. |
 
 Each day carries its opening capital, the transfer at the open, gross,
-charges, net, trades and the running total. A booked day comes from the day's
-row; today, before the 15:40 close, is read live from the account. Totals and
-drawdown are `services/strategy_performance_service.daily_summary`, measured
-on the opening capital of the first day shown.
+charges, net, trades, the running total and `account`: what the account's
+balance moved by, the net when the account paid its charges and the gross when
+it did not. A booked day comes from the day's row; today, before the 15:40
+close, is read live from the account. Totals and drawdown are
+`services/strategy_performance_service.daily_summary`, measured on the opening
+capital of the first day shown. Each series also carries `basis`,
+`account_pnl` and `capital_now` (the last day's opening plus that day's
+`account`), and `charged`.
+
+**One capital per account.** The main account and every strategy outside Runs
+trade one account, so they share its one capital: each strategy is measured on
+the account's capital, and its opening on a day is that capital plus what it
+made earlier in the window. The main account is never charged, so its charges
+are modelled (`charged` false) and its balance moves by the gross. A Run's
+accounts pay their charges (`charged` true).
+
+**What the page shows.** A filter lists every Run, the main account and each
+strategy outside Runs; the page asks `/runs/api/pnl` for the selected ones
+only, so the combined figures are worked out from them alone. What is
+unselected is kept on the server as `pnl_hidden` (the keys hidden, so a line
+that appears later is shown) by `GET` and `PUT /runs/api/preferences`, in
+`strategy_run_page_preferences`, with `pnl_page_hidden`, which takes the page
+off the Runs tabs. Both are presentation only: the P&L API answers the same.
+
+**Combined, each thing once.** The combined series counts each account's
+capital once: the main account's strategies together open with its capital,
+not with it once per strategy; a Run's strategies open with their shares of
+the Run's capital. A series that is part of another one asked for (a strategy
+outside Runs asked for with the main account, a strategy of a Run asked for
+with the Run) is left out of the combined series, or its P&L would count twice,
+and the answer's `note` names it.
 
 ## Backtests
 
@@ -152,24 +184,217 @@ each minute, as the replay's minute bars stay with its worker; a copy lands at
 its source's price with no delay, as the Sandbox prices it; margin, which the
 exposure limit keeps within capital.
 
+## Runs of a strategy with an account of its own
+
+The other kind of run: one Python strategy trading a Sandbox account of its own
+(`design/62-sandbox-accounts`, bound from its Schedule tab or its run page).
+`/runs` lands on these, one row each. Code:
+`services/strategy_runs_service.py`, read-only, behind four session routes in
+`blueprints/runs.py`:
+
+| Route | Answers |
+| --- | --- |
+| `GET /runs/api/overview` | Every run: status, account, money, open positions, trades today, last session, equity curve; totals; the main book for comparison; accounts that could not be read; closed accounts. |
+| `GET /runs/api/strategy/<id>` | One run: the above plus its settings (own, inherited from `.env`, or not set), the ledger run name (`ALGO_PAPER_RUN`), positions at live prices, today's orderbook and tradebook, and its money events. Without an account, only its identity and `account_state: none`. |
+| `GET /runs/api/strategy/<id>/trades?page=` | Its trade history, newest first, 100 a page. |
+| `GET /runs/api/strategy/<id>/days` | Its days: gross, charges, net, trades, cumulative, and whether it ended the day flat. |
+
+- **Every number is the account's own,** read on the server by its principal.
+  No answer carries the account's key or principal; the owner never holds one.
+- **Gross, charges and net, always apart.** Charges are what the account paid
+  (its `charges` events). Totals are worth against capital put in, so they
+  include open P&L; today is today's closed trades plus open P&L.
+- **Intraday days.** A day's result is its closed trades. A day that ended
+  holding a position is flagged, not valued: its open P&L at that close was
+  never recorded. No snapshot table, no migration.
+- **Last session** is the latest start's day: its net and how it ended
+  (running, an error with the host's message, ended early with an exit code,
+  ended by itself, stopped by hand, stopped on schedule). The host now records
+  `last_exited` and `last_exit_code` when a process ends without a stop.
+  Today is told apart: ran, not yet, no session today (a scheduled day past
+  its start that never started), or not scheduled.
+
 ## Pages
 
-All under `/runs`, with tabs to Strategies (`/python`), Runs, P&L, Compare and
-Accounts, and in the profile menu as Runs and P&L. Code:
+All under `/runs` (**Runs** in the top bar), with tabs Runs, P&L calendar,
+Compare runs and Accounts (`/runs/scenarios` now opens `/runs`). Code:
 `frontend/src/pages/runs/`, `frontend/src/api/runs.ts`, and
 `components/portfolio/DailyPnlCalendar.tsx`.
 
 | Page | What it shows |
 | --- | --- |
-| `/runs` | Every Run: status, mode and policy, strategies, capital and net today, net since start; the sources trading for Runs. Tick two to compare. |
+| `/runs` | Every Run first: how it trades (Direct or Copied, Isolated or Shared), status, initial and current capital over every account it opened, net today and in all, open positions, and the worst Health its launchers report. Tick two to compare. Then the sources trading for Runs and the strategies outside Runs. Below, under **Strategy accounts** and only while any exist or they could not be read, the strategies still trading an account of their own from before Runs: status, capital, equity, today and in all (gross, charges, net), open positions (one click to them), trades today, last session, sortable, with totals, the main book for comparison and each one's equity curve. A row opens it. |
+| `/runs/strategy/<id>` | One strategy account: identity, order tag and ledger run name, money, last session, equity curve (gross and net, days not flat marked), settings, and tabs for positions, orders today, trades today, trade history, daily P&L and money. Add money, take it out, close the account. Without an account it points at a Run: no new strategy account can be opened from the pages. |
 | `/runs/new`, `/runs/<id>/edit` | The definition, with the allocation total and two previews worked out by the Run's own rules: day one's capital, limit and copy scale per strategy, and day two's capital by each policy for a day-one result the trader can change. |
-| `/runs/<id>` | Today: capital, net and charges so far, holdings against the limit, a loss limit reached, each strategy's copies (filled and refused, with the reason), what each account holds, the sources copied and today's events. Then its days (the P&L report), its backtests beside its Sandbox days, and its definition and history. Edit, Start or Resume, Pause, Stop, Kill switch (asks first), Delete for a draft. |
+| `/runs/<id>` | Its initial and current capital. Today: capital, net and charges so far, holdings against the limit, a loss limit reached, each strategy's copies (filled and refused, with the reason), what each account holds, the sources copied and today's events. Then its days (the P&L report), its backtests beside its Sandbox days, and its definition and history. Edit, Start or Resume, Pause, Stop, Kill switch (asks first), Delete for a draft. A Shared direct Run also splits today by strategy: each one's gross, charges, net, holdings and fills from the trades carrying its name, and **Not attributed** for the rest of the account's figure, with a note naming any strategy that ran but named none of the trades. |
 | `/runs/pnl` | The P&L report for any mix of Runs, one strategy within a Run, the main account and the strategies outside Runs, over Today to All or custom days, each on its own or combined: headline figures, cumulative net, each day's net, drawdown, who made it, by month, a calendar of days with the chosen day's figures beside it, and every day as a table with its CSV. |
 | `/runs/compare` | Runs over the days they all traded, as a share of what each opened with: return and drawdown, side by side, each strategy's share, and a backtest of one beside its Sandbox days. |
-| `/runs/accounts` | The main account and every account: what it started with, what it is worth now, charges today, its daily loss limit, and what moved its money. |
+| `/runs/accounts` | The main account and every scenario account: what it started with, what it is worth now, charges today, its daily loss limit, and what moved its money. A strategy's own account is on its run page instead. |
 
 The Strategy Dashboard (`/strategy-dashboard`) stays: its per-strategy
 ledgers have no place on the P&L page, which links to it.
+
+## Direct Runs
+
+A Run's version has `execution`: `copy` (everything above, and every Run made
+before direct Runs) or `direct`. It is fixed for the Run's life: an edit that
+changes it is refused ("A Run cannot change between Direct and Copied. Create a
+new Run instead.").
+
+In a direct Run each member trades the Run's own Sandbox account itself, with
+that account's key: no source, no follow, no copy, no scaling. The Run still
+opens its accounts at its first open (one per member if Isolated, one for the
+Run if Shared), funded with its capital, and they are charged, margined, loss
+limited and squared off as any account is. The Run organises; the Sandbox
+executes.
+
+| Field | Direct Run |
+| --- | --- |
+| P&L policy | Keep results: stored as `own` (Isolated) or `pooled` (Shared); with one account per seat, both move no money at the open. |
+| Limit, sizing, capital dependent | Not used: stored as `capital`, `self` and 0. |
+| Allocation | Isolated: per member, what its account opens with. Shared: equal fixed shares adding up to the capital. |
+| Schedule | Per member, set on the Run. |
+| Settings (`ALGO_*`) | Per member, checked by the rules for strategy settings. |
+| Order name | The member's label, which is unique in the Run. |
+
+**Member host entries.** Each member is a host entry of kind `run_member`,
+`mbr_` plus a hash of the Run and the member's seat, the same across versions
+while the label stays. `blueprints/python_strategy.add_source` puts it in
+place: a pinned copy of the version (rewritten whenever its bytes differ), the
+member's schedule and settings, the account's token, and `run_day`, the ISO
+date its Run last let it in. It is handed the account's key, its value as
+`OPENALGO_STRATEGY_CAPITAL` and a state directory of its own. /python neither
+lists it nor acts on it.
+
+**One gate.** The host's key step refuses a member whose `run_day` is not
+today ("Its Run has not let this strategy in today. ..."), so no start path
+(the scheduled start, the market-hours enforcer, the restore pass, the pending
+pass) can start a member its Run has not let in.
+
+| Event | What happens |
+| --- | --- |
+| The open records today | The Run is read again (a Pause during the open wins). Each member is checked (the owner's API key, a launcher's release), put in place, cleared of a refused start's error and stamped; it starts at once if inside its window. A refused member, or one whose setting-up fails, is left unstamped with a `member_not_let_in` event. Entries of members no longer in the version are removed. |
+| The open runs again the same day | Nothing changes: a member stopped by hand, from Telegram or by its own exit stays stopped. |
+| Start on a paused Run | On a trading day before 15:40, the members are let in again. |
+| Pause, Kill switch, Stop | The status is saved first, then every stamp is cleared, then each process is stopped. Stop then removes the entries that stopped. A process that did not stop keeps its entry, gets a `member_did_not_stop` event and is named in the answer's `did_not_stop`. |
+| Pause on a paused Run, Stop on a stopped Run | The hold runs again, so a process that did not stop is asked again. |
+
+**Member schedules**, checked when the Run is saved (a field not sent is the
+library entry's):
+
+| Rule | Refusal (A is the label) |
+| --- | --- |
+| Start not `HH:MM` | "Give A a start time as HH:MM, for example 09:15." |
+| Start before 09:15 | "Start A at 09:15 or later. A Run's strategies trade from the session's open at 09:15, after the Run has opened for the day." |
+| No stop, not `HH:MM`, or after 15:30 | "Give A a stop time, 15:30 or earlier." |
+| Stop not after start | "Stop A after its start time." |
+| No days, or a Saturday or Sunday | "Pick at least one day from Monday to Friday for A." |
+
+09:15 because a scheduled start fires once a day, the host starts an entry let
+in late only inside the 09:15-15:30 session, and the 09:05 open may run five
+minutes late. A stop after the 15:15 square-off is allowed: the account is
+squared off whatever the member does.
+
+**Ledger names.** A launcher member (its version records an installed release)
+writes algo-trading's ledger and status file named by its `ALGO_PAPER_RUN`, its
+own value else the one in `.env`. That name must match `[A-Za-z0-9_-]{1,64}`
+and be unique among the launcher members of the owner's direct Runs that are
+not stopped (the version in force and any to come). Plain scripts are not
+compared and have no Health. Copied Runs' sources are not compared.
+
+**Member states**, on the Run page, the first that holds:
+
+| Condition | `state` | `state_message` |
+| --- | --- | --- |
+| Its process is running | `running` | "Running" |
+| No entry, or a stamp that is not today's | `not_let_in` | Today's refusal, else: the Run not started, paused or stopped; not a trading day; not opened yet (it opens at 09:05); or "Today's open did not finish setting this strategy up. Pause the Run, then Start it, to try again." |
+| The host recorded an error | `error` | "A stopped with an error. Its log on the server has the details. It is let in again at the next open." |
+| Started today, not running | `stopped` | "Ran today and has stopped. It is let in again at the next open." |
+| Otherwise | `waiting` | "Starts at 09:20." |
+
+A launcher member also has `runtime_status` (see "Runtime status"). Direct Runs
+have no backtests yet: each strategy can be backtested from Research.
+
+**Known gaps of direct Runs:**
+- An account is created in the Sandbox database and linked to its Run in the
+  research database: two databases, so no one transaction covers both. If the
+  app dies between the two commits, the account exists unlinked and the next
+  open opens another for that seat; the unlinked one holds its money and
+  trades nothing. A recovery pass that links or closes such an account at the
+  next open is future work.
+- Ledger names are compared among direct Runs' launcher members only. A
+  /python strategy or a copied Run's source that inherits the same
+  `ALGO_PAPER_RUN` from `.env` can share a ledger with a direct member: give
+  each runtime its own.
+- Every strategy process, a member's included, inherits the container's
+  environment, `API_KEY_PEPPER` among it, as every /python strategy always has.
+- The market calendar decides trading days. A year with no holiday rows reads
+  every weekday as a trading day, so the 09:05 open logs a warning when the
+  current year, or from December the next, has none.
+- An account whose balance cannot be read at the open puts that day's open off
+  with a `not_opened` event, rather than recording an allocation it does not
+  hold.
+`GET /runs/api/form-options` gives the Run form the setting names and which
+strategies are launchers.
+
+## Runtime status
+
+An algo-trading runtime reports its own health in a small file, and OpenAlgo
+only reads it (`services/run_status.py`). A runtime is never healthy by
+default: anything the reader cannot vouch for reads as unknown, with the
+reason. Nothing reads processes, because a process that is running is not a
+session that is healthy.
+
+**The file.** `paper_data/runs_status/<ALGO_PAPER_RUN>.json`, written whole and
+put in place with `os.replace`: as the session's stage changes (refreshed while
+it holds a position and while it waits for a mark), and once more when the
+session ends. A killed writer leaves a `.tmp` file beside it, never a cut-off
+status file, so a malformed file is a fault worth a warning. In the container
+the directory is `/app/paper_data/runs_status`; a development checkout has no
+such directory, and every runtime reads as unknown.
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `schema` | integer | yes | 1 |
+| `run` | string | yes | Equals the file name without `.json` |
+| `written_at` | ISO 8601 time with offset | yes | When the file was written |
+| `valid_until` | ISO 8601 time with offset | yes | Live: `written_at` + 180 s. Final: 09:17 IST on the next NSE trading day. |
+| `health` | `ok`, `warning` or `fault` | yes | The runtime's own verdict |
+| `message` | string | yes | One sentence for a trader, written by algo-trading. A final file's names the date. |
+| `since` | ISO 8601 time with offset | no | When the current health began; ignored if after `written_at` |
+
+**What the reader answers**, `read(name, now)` returning
+`{state, reason, message, as_of}`:
+
+| Condition | State, reason | Shown |
+| --- | --- | --- |
+| No file | unknown, `absent` | "Unknown: no status reported" |
+| Not a regular file (a directory, a FIFO, a device), or no permission | unknown, `unreadable` | "Unknown: the status file could not be read" |
+| Over 4 KB | unknown, `too_large` | "Unknown: the status file is not in the expected form" |
+| A name outside `[A-Za-z0-9_-]{1,64}` (checked before any path is built), not JSON, not an object, a required field missing or of the wrong type, a time without an offset or out of range, `health` not one of the three | unknown, `malformed` | "Unknown: the status file is not in the expected form" |
+| `schema` not 1 | unknown, `wrong_schema` | "Unknown: the status file is in a format this OpenAlgo does not read" |
+| `run` not the file name | unknown, `run_mismatch` | "Unknown: the status file names a different run" |
+| `written_at` later than now | unknown, `future` | "Unknown: the status file is dated later than now" |
+| `valid_until` more than 7 days after `written_at` | unknown, `over_long` | "Unknown: the status file claims to be valid for more than a week" |
+| `valid_until` earlier than now | unknown, `late` | "Unknown: last report 10:15", or "Unknown: last report 8 Dec 15:10" when written on an earlier day |
+| Otherwise `ok` | healthy, `reported` | "Healthy: <message>" |
+| Otherwise `warning` or `fault` | warning or fault, `reported` | "Warning since 10:02: <message>" (or "Fault ..."); "Warning: <message>" without a usable `since` |
+
+- Times are shown in IST. A report is current up to and including its
+  `valid_until`.
+- The message is shown as one line of plain text: control characters, terminal
+  escapes and the bidirectional overrides are removed, runs of white space
+  become one space, and over 200 characters it is cut to 197 and ends "...". An
+  empty message shows the state alone ("Healthy").
+- The 7-day cap guards against a writer fault: a Friday final file is valid for
+  about 65 hours, longer over a holiday.
+- A missing or late file is expected and not logged. Every other
+  unknown is logged as a warning once an hour for each run and reason, so a new
+  schema or a broken writer shows in the log without repeating on every
+  refresh.
+- A bad file never raises: no file can make the Runs pages fail.
+- A Run's row shows the worst of its members' states: fault, then warning,
+  then unknown, then healthy (`worst`).
 
 ## Not yet
 

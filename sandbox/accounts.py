@@ -45,6 +45,7 @@ from utils.logging import get_logger
 from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
+_IST = pytz.timezone("Asia/Kolkata")
 
 SEPARATOR = "~"
 _SHAPE = re.compile(r"(.+)~([0-9a-f]{8})")
@@ -100,7 +101,19 @@ def _as_dict(row) -> dict:
         "member_id": row.member_id,
         "fingerprint": row.fingerprint,
         "status": row.status,
+        "opened": _as_ist(row.created_at, stored_utc=True),
+        "closed": _as_ist(row.closed_at),
     }
+
+
+def _as_ist(moment: datetime | None, stored_utc: bool = False) -> str | None:
+    """A row's time as IST text with its offset. created_at is the database's clock
+    (func.now(): UTC on SQLite); closed_at is written in IST and read back naive."""
+    if moment is None:
+        return None
+    if moment.tzinfo is None:
+        moment = pytz.utc.localize(moment) if stored_utc else _IST.localize(moment)
+    return moment.astimezone(_IST).isoformat()
 
 
 def get(principal: str) -> dict | None:

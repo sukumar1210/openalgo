@@ -220,7 +220,7 @@ def test_the_mode_changes_only_while_stopped_and_never_out_of_the_sandbox_with_p
     import services.research_hosted_service as hosted
 
     held, started = [], []
-    monkeypatch.setattr(hosted, "open_sandbox_positions", lambda sid: held)
+    monkeypatch.setattr(hosted, "open_sandbox_positions", lambda sid, owner: held)
     monkeypatch.setattr("sandbox.engines.ensure_running", lambda: started.append(True))
 
     assert set_mode(host, "sandbox")[0] == 200 and host.config["mode"] == "sandbox"

@@ -200,18 +200,6 @@ export const pythonStrategyApi = {
     })
     return response.data.capital
   },
-  /** Give a strategy a Sandbox account of its own, opened with ``capital``. */
-  bindAccount: async (
-    strategyId: string,
-    label: string,
-    capital: number
-  ): Promise<StrategyAccount> => {
-    const response = await webClient.post<{ account: StrategyAccount }>(
-      `/python/account/${strategyId}`,
-      { label, capital }
-    )
-    return response.data.account
-  },
   /** Add money to its account, or take it out with a negative amount. */
   fundAccount: async (strategyId: string, amount: number): Promise<StrategyAccount> => {
     const response = await webClient.post<{ account: StrategyAccount }>(

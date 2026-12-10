@@ -73,12 +73,13 @@ strategies holding the same stock never net in the main Sandbox: one's exit
 would halve the position the other believes it holds, and each one's position
 check would read a book that is not its own.
 
-- **Binding** (`POST /python/account/<id>`, a label and a capital, while the
-  strategy is stopped) opens the account and sets the strategy to Sandbox mode
-  with `account_token` in its config, as a Run's source carries. The label is
-  lowercase letters, digits and underscores, unique among the owner's open
-  strategy accounts: it is what pages and algo-trading's run declarations call
-  the account.
+- **Binding is retired.** `POST /python/account/<id>` now refuses with 410 and
+  a sentence pointing at Runs, which give a strategy capital of its own. It
+  used to open the account (a label of lowercase letters, digits and
+  underscores, unique among the owner's open strategy accounts, and a capital,
+  while the strategy was stopped) and set the strategy to Sandbox mode with
+  `account_token` in its config, as a Run's source carries. Everything below
+  still holds for the accounts opened before.
 - **Its runs** are handed the account key (`_strategy_api_key`) and the
   account's worth as `OPENALGO_STRATEGY_CAPITAL` (`_capital_env`). A strategy
   without an account is launched exactly as before.
@@ -104,17 +105,18 @@ being dropped. They are merged into the run's environment before the host's own
 variables, which always win. Closing the account clears them. The frontend is
 sent the set (`setting_names`) and keeps no copy.
 
-Binding is refused while the strategy still holds a position or a resting order
-in the main book (`open_sandbox_positions`, `open_sandbox_orders`), since its runs
-would no longer see them.
+Leaving Sandbox mode is refused while the strategy still holds a position in the
+main book (`open_sandbox_positions`), which reads the owner's main book only: an
+account is a book of its own. Binding, while it existed, was refused the same way
+and on resting orders too (`open_sandbox_orders`), and took `charges` (default
+true), fixed for the account's life.
 
 The binding's state comes from the registry row (`AccountState`): unbound, open,
 closed, or unavailable. Unavailable (accounts turned off, no owner recorded, no
 row, a failed read) is its own answer and never counts as closed: it refuses
-close, delete, funds, a second bind and a start, so an account that may still
-hold money is never unbound by mistake. Bind records the session user as the
-owner of a legacy strategy with none, so the account and every later lookup use
-one owner.
+close, delete, funds and a start, so an account that may still hold money is
+never unbound by mistake. Binding recorded the session user as the owner of a
+legacy strategy with none, so the account and every later lookup use one owner.
 
 ## Money
 
@@ -162,8 +164,8 @@ off leaves them running while either still needs them.
 
 ## Not yet
 
-- The Sandbox pages show the main account. The Accounts page under Runs lists
-  every account; a strategy's own is opened, funded and closed from its
-  Schedule tab.
+- The Sandbox pages show the main account. A strategy's own account is shown,
+  opened, funded and closed on its run page (`/runs/strategy/<id>`); the
+  Accounts tab under Runs lists the scenario accounts.
 - An account's order updates carry no account field on the owner's stream;
   order ids are unique, and nothing reads such a field yet.
