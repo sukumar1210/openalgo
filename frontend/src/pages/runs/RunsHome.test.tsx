@@ -3,6 +3,8 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  actOnRun,
+  deleteRun,
   getPagePreferences,
   getRunsOverview,
   type Run,
@@ -159,6 +161,8 @@ vi.mock('@/api/runs', async (original) => ({
   listRuns: vi.fn(async () => RUNS),
   getSources: vi.fn(async () => []),
   getPagePreferences: vi.fn(async () => ({ pnl_hidden: [], pnl_page_hidden: false })),
+  actOnRun: vi.fn(),
+  deleteRun: vi.fn(),
 }))
 
 function Where() {
@@ -296,11 +300,47 @@ describe('RunsHome', { timeout: 15_000 }, () => {
   it('compares the Runs ticked, two or more', async () => {
     renderPage()
     const compare = await screen.findByRole('button', { name: 'Compare selected' }, WAIT)
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Compare res1' }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select res1' }))
     expect(compare).toBeDisabled()
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Compare pair' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select pair' }))
     fireEvent.click(compare)
     expect(await screen.findByText('at /runs/compare?runs=1,2')).toBeInTheDocument()
+  })
+
+  it('deletes the Runs ticked one by one, after a dialog naming them, each with its own result', async () => {
+    vi.mocked(deleteRun)
+      .mockRejectedValueOnce({
+        response: { data: { message: 'res1 has placed orders, so it keeps its record.' } },
+      })
+      .mockResolvedValueOnce(undefined)
+    renderPage()
+    const remove = await screen.findByRole('button', { name: 'Delete' }, WAIT)
+    expect(remove).toBeDisabled()
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select res1' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select pair' }))
+    fireEvent.click(remove)
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText('Delete these 2 Runs?')).toBeInTheDocument()
+    expect(within(dialog).getByText('res1')).toBeInTheDocument()
+    expect(within(dialog).getByText('pair')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    const results = await screen.findByRole('list', { name: 'What happened to each Run' }, WAIT)
+    expect(results).toHaveTextContent('res1: res1 has placed orders, so it keeps its record.')
+    expect(results).toHaveTextContent('pair: Deleted') // the refusal did not stop it
+    expect(vi.mocked(deleteRun).mock.calls.map((c) => c[0])).toEqual([1, 2])
+  })
+
+  it('pauses the Runs ticked and names a strategy that did not stop', async () => {
+    vi.mocked(actOnRun).mockResolvedValueOnce({ did_not_stop: ['RES-1'] } as unknown as Run)
+    renderPage()
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select res1' }, WAIT))
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+    fireEvent.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Pause' })
+    )
+    const results = await screen.findByRole('list', { name: 'What happened to each Run' }, WAIT)
+    expect(results).toHaveTextContent('RES-1 did not stop when asked')
+    expect(actOnRun).toHaveBeenCalledWith(1, 'pause')
   })
 
   it('names its tabs Runs, P&L calendar, Compare runs and Accounts', async () => {

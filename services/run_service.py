@@ -1242,19 +1242,109 @@ def stop(run_id: int, owner: str) -> dict:
     return get(run.id, owner)
 
 
-def delete(run_id: int, owner: str) -> None:
-    """Delete a Run that never traded. One that did is stopped instead, keeping its record."""
+def _principals(run) -> list[str]:
+    return [a.principal for a in _session().query(rdb.StrategyRunAccount).filter_by(run_id=run.id)]
+
+
+def _ever_traded(run) -> bool:
+    """Whether any account the Run ever opened took an order or a GTT, of any status."""
+    from database.sandbox_db import SandboxGTT, SandboxOrders
+
+    principals = _principals(run)
+    return bool(principals) and (
+        SandboxOrders.query.filter(SandboxOrders.user_id.in_(principals)).first() is not None
+        or SandboxGTT.query.filter(SandboxGTT.user_id.in_(principals)).first() is not None
+    )
+
+
+def _retire_own_sources(run) -> None:
+    """Stop the sources only this Run copied: no other Run that is not stopped has them."""
+    import blueprints.python_strategy as host
+
+    session = _session()
+    mine = {m.fingerprint for v in _versions(run.id) for m in _members(v)}
+    others = set()
+    for other in session.query(rdb.StrategyRun).filter(
+        rdb.StrategyRun.id != run.id, rdb.StrategyRun.status != "stopped"
+    ):
+        others |= {m.fingerprint for v in _versions(other.id) for m in _members(v)}
+    for source in session.query(rdb.StrategyRunSource).filter(
+        rdb.StrategyRunSource.fingerprint.in_(mine - others),
+        rdb.StrategyRunSource.status == "active",
+    ):
+        if host.remove_source(source.host_id):
+            source.status = "stopped"
+        else:  # kept, and retired by the next close
+            logger.warning("Run source %s did not stop when its Run was deleted", source.name)
+    session.commit()
+
+
+def delete(run_id: int, owner: str) -> dict:
+    """Delete a Run that never placed an order, whatever its status, and free its name.
+
+    Its members are stopped and their entries and pinned copies removed, its
+    follows end, its accounts are closed (so no total counts their capital) and
+    every row of it goes. A Run with any order in any of its accounts keeps its
+    record and is refused. The orders are read again once its members have
+    stopped: one placed in between leaves the Run stopped, with its record.
+    """
+    import blueprints.python_strategy as host
+    from sandbox import accounts
+
     session = _session()
     run = _run(run_id, owner)
-    if run.status != "draft":
-        raise RunError("A Run that has traded keeps its record. Stop it instead.")
-    session.query(rdb.StrategyRunBacktest).filter_by(run_id=run.id).delete()
-    for version in _versions(run.id):
-        session.query(rdb.StrategyRunMember).filter_by(version_id=version.id).delete()
-        session.delete(version)
-    session.query(rdb.StrategyRunEvent).filter_by(run_id=run.id).delete()
-    session.delete(run)
-    session.commit()
+    traded = (
+        f"{run.name} has placed orders, so it keeps its record. Stop it instead; "
+        "only a Run that never traded can be deleted."
+    )
+    with _member_locks.hold(run.id):
+        session.refresh(run)
+        if _ever_traded(run):
+            raise RunError(traded)
+        if run.status in ("active", "paused"):
+            # Saved first, so no open lets a member in while it is taken apart.
+            run.status = "stopped"
+            _event(run.id, "stopped")
+            session.commit()
+        stopped, alive = _stop_members(run)
+        if alive:
+            _event(run.id, "member_did_not_stop", label=", ".join(alive), action="delete")
+            session.commit()
+            raise RunError(
+                f"{', '.join(alive)} did not stop, so {run.name} was stopped but not deleted. "
+                "Delete it again in a minute."
+            )
+        for host_id in stopped:
+            host.remove_source(host_id)
+        _stop_following(run)
+        if _ever_traded(run):
+            raise RunError(traded)
+        for principal in _principals(run):
+            if (accounts.get(principal) or {}).get("status") == "active":
+                accounts.close(principal)
+        _retire_own_sources(run)
+        name = run.name
+        for model in (
+            rdb.StrategyRunBacktest,
+            rdb.StrategyRunDay,
+            rdb.StrategyRunAccount,
+            rdb.StrategyRunEvent,
+        ):
+            session.query(model).filter_by(run_id=run.id).delete()
+        for version in _versions(run.id):
+            session.query(rdb.StrategyRunMember).filter_by(version_id=version.id).delete()
+            session.delete(version)
+        prefs = session.get(rdb.RunsPagePreference, owner)
+        if prefs and prefs.pnl_hidden:
+            # A later Run can be given this id: it must not start hidden.
+            prefix = (f"run:{run.id}", f"member:{run.id}:")
+            prefs.pnl_hidden = [
+                k for k in prefs.pnl_hidden if k != prefix[0] and not k.startswith(prefix[1])
+            ]
+        session.delete(run)
+        session.commit()
+    logger.info("Run %s (%s) deleted: it never traded", run_id, name)
+    return {"id": run_id, "name": name, "deleted": True}
 
 
 # --------------------------------------------------------------------------- #
