@@ -576,6 +576,85 @@ def test_the_kill_switch_holds_the_members_and_flattens_even_when_paused(world, 
 
 
 # --------------------------------------------------------------------------- #
+# Deleting a Run that never traded
+# --------------------------------------------------------------------------- #
+
+
+def _account_status(principals):
+    from database.sandbox_db import SandboxAccount, db_session
+
+    db_session.expire_all()
+    return {a.status for a in SandboxAccount.query.filter(SandboxAccount.principal.in_(principals))}
+
+
+@pytest.mark.parametrize("then", [None, "pause", "stop"])
+def test_a_direct_run_that_never_traded_is_deleted_whatever_its_status(world, monkeypatch, then):
+    from database import research_db as rdb
+    from services import run_service
+
+    run = _start(world, _create(world), monkeypatch)
+    assert len(world.host.entries) == 2
+    if then:
+        getattr(run_service, then)(run["id"], world.owner)
+    principals = list(run["accounts"].values())
+    assert run_service.pnl(world.owner, runs=[run["id"]])["series"]  # counted until deleted
+    world.host.log.clear()
+
+    assert run_service.delete(run["id"], world.owner) == {
+        "id": run["id"], "name": "Direct", "deleted": True,
+    }  # fmt: skip
+    assert world.host.entries == {}  # every member's entry, and its pinned copy, removed
+    if then != "stop":  # a stopped Run's entries were already removed by its Stop
+        assert {kind for kind, _ in world.host.log} >= {"clear", "stop", "remove"}
+    assert _account_status(principals) == {"closed"}
+    for model in (rdb.StrategyRunDay, rdb.StrategyRunAccount, rdb.StrategyRunEvent):
+        assert rdb.db_session.query(model).filter_by(run_id=run["id"]).count() == 0
+    assert run_service.list_runs(world.owner) == []
+    assert _create(world)["name"] == "Direct"  # the name is free again
+
+
+def test_a_direct_run_with_an_order_keeps_its_record(world, monkeypatch):
+    import uuid
+
+    from database.sandbox_db import SandboxOrders, db_session
+    from services import run_service
+    from services.run_service import RunError
+
+    run = _start(world, _create(world), monkeypatch)
+    run_service.stop(run["id"], world.owner)
+    principal = list(run["accounts"].values())[-1]
+    db_session.add(
+        SandboxOrders(
+            orderid=uuid.uuid4().hex, user_id=principal, symbol="RELIANCE", exchange="NSE",
+            action="BUY", quantity=1, price_type="MARKET", product="MIS",
+            order_status="cancelled", pending_quantity=0,
+        )
+    )  # fmt: skip
+    db_session.commit()
+    with pytest.raises(RunError, match="Direct has placed orders, so it keeps its record"):
+        run_service.delete(run["id"], world.owner)
+    assert run_service.get(run["id"], world.owner)["status"] == "stopped"
+    assert _account_status(run["accounts"].values()) == {"active"}
+
+
+def test_a_member_that_will_not_stop_leaves_the_run_stopped_and_not_deleted(world, monkeypatch):
+    from services import run_service
+    from services.run_service import RunError
+
+    run = _start(world, _create(world), monkeypatch)
+    alpha_id = next(sid for sid, e in world.host.entries.items() if e["name"] == "Alpha")
+    world.host.stop_result = (False, "Strategy did not exit")
+    world.host.alive = {alpha_id}
+    with pytest.raises(RunError, match="Alpha did not stop, so Direct was stopped but not deleted"):
+        run_service.delete(run["id"], world.owner)
+    assert run_service.get(run["id"], world.owner)["status"] == "stopped"
+    assert _account_status(run["accounts"].values()) == {"active"}
+    world.host.alive = set()
+    world.host.stop_result = (True, "Strategy stopped")
+    assert run_service.delete(run["id"], world.owner)["deleted"] is True
+
+
+# --------------------------------------------------------------------------- #
 # Member states
 # --------------------------------------------------------------------------- #
 

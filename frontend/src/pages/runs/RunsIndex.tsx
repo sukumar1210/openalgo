@@ -4,10 +4,31 @@
 // and the sources trading for copied Runs. A Run trades in Sandbox accounts of
 // its own; nothing here reaches the broker.
 
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { getPagePreferences, getSources, listRuns, MODE_LABEL, runKeys } from '@/api/runs'
+import {
+  actOnRun,
+  deleteRun,
+  errorMessage,
+  getPagePreferences,
+  getSources,
+  listRuns,
+  MODE_LABEL,
+  type RunAction,
+  runKeys,
+} from '@/api/runs'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -19,7 +40,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
-import { firstDay, Kpi, runToday, StatusBadge, tone, useMoney } from './shared'
+import { didNotStop, firstDay, Kpi, runToday, StatusBadge, tone, useMoney } from './shared'
 
 const HEALTH_WORD = { healthy: 'Healthy', warning: 'Warning', fault: 'Fault', unknown: 'Unknown' }
 const HEALTH_TONE = {
@@ -29,11 +50,46 @@ const HEALTH_TONE = {
   unknown: 'text-muted-foreground',
 }
 
+type BulkAction = Exclude<RunAction, 'kill'> | 'delete'
+
+/** What each bulk action does, said in its confirm dialog, and the word for one done. */
+const BULK: { action: BulkAction; label: string; text: string; done: string }[] = [
+  {
+    action: 'start',
+    label: 'Start',
+    text: 'Each starts trading now if the market is open, otherwise from the next open. A Run that has stopped cannot be started again.',
+    done: 'Started',
+  },
+  {
+    action: 'pause',
+    label: 'Pause',
+    text: 'Each stops trading now. What its accounts hold, and any orders still open, stay until the 15:15 square-off.',
+    done: 'Paused',
+  },
+  {
+    action: 'stop',
+    label: 'Stop',
+    text: 'Each ends for good and cannot be started again. Its strategies are stopped; its accounts keep their history.',
+    done: 'Stopped for good',
+  },
+  {
+    action: 'delete',
+    label: 'Delete',
+    text: 'A Run that never placed an order is deleted: its strategies are stopped, its Sandbox accounts are closed so no total counts them, and its name is free again. A Run that placed any order keeps its record and is refused.',
+    done: 'Deleted',
+  },
+]
+
+type BulkResult = { id: number; name: string; ok: boolean; text: string }
+
 /** Every Run, direct and copied, one row each, with the overview copied Runs had of their own. */
 export function RunsList() {
   const money = useMoney()
   const navigate = useNavigate()
+  const client = useQueryClient()
   const [chosen, setChosen] = useState<number[]>([])
+  const [working, setWorking] = useState(false)
+  const [results, setResults] = useState<BulkResult[]>([])
   const runs = useQuery({ queryKey: runKeys.list(), queryFn: listRuns, refetchInterval: 30_000 })
   const sources = useQuery({ queryKey: runKeys.sources(), queryFn: getSources })
   const preferences = useQuery({ queryKey: runKeys.preferences(), queryFn: getPagePreferences })
@@ -47,10 +103,83 @@ export function RunsList() {
 
   const toggle = (id: number) =>
     setChosen((ids) => (ids.includes(id) ? ids.filter((i) => i !== id) : [...ids, id]))
+  const picked = rows.filter((r) => chosen.includes(r.id))
+
+  // One Run at a time, each on its own: a refusal on one does not stop the others.
+  const runBulk = async (action: BulkAction, done: string) => {
+    setWorking(true)
+    setResults([])
+    const out: BulkResult[] = []
+    for (const run of picked) {
+      try {
+        if (action === 'delete') {
+          await deleteRun(run.id)
+          out.push({ id: run.id, name: run.name, ok: true, text: done })
+          continue
+        }
+        const left = (await actOnRun(run.id, action)).did_not_stop ?? []
+        out.push(
+          left.length && action !== 'start'
+            ? {
+                id: run.id,
+                name: run.name,
+                ok: false,
+                text: left.map((l) => didNotStop(l, action)).join(' '),
+              }
+            : { id: run.id, name: run.name, ok: true, text: done }
+        )
+      } catch (e) {
+        out.push({
+          id: run.id,
+          name: run.name,
+          ok: false,
+          text: errorMessage(e, 'It could not be changed just now. Try again.'),
+        })
+      }
+    }
+    const gone = out.filter((r) => r.ok && action === 'delete').map((r) => r.id)
+    setChosen((ids) => ids.filter((id) => !gone.includes(id)))
+    setResults(out)
+    setWorking(false)
+    await client.invalidateQueries({ queryKey: runKeys.all })
+  }
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-end gap-3">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          {BULK.map((b) => (
+            <AlertDialog key={b.action}>
+              <AlertDialogTrigger asChild>
+                <Button
+                  variant={b.action === 'delete' ? 'destructive' : 'outline'}
+                  disabled={working || picked.length === 0}
+                >
+                  {b.label}
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent role="alertdialog">
+                <AlertDialogHeader>
+                  <AlertDialogTitle>
+                    {b.label} {picked.length === 1 ? 'this Run' : `these ${picked.length} Runs`}?
+                  </AlertDialogTitle>
+                  <AlertDialogDescription>{b.text}</AlertDialogDescription>
+                </AlertDialogHeader>
+                <ul className="list-disc pl-5 text-sm">
+                  {picked.map((r) => (
+                    <li key={r.id}>{r.name}</li>
+                  ))}
+                </ul>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction onClick={() => runBulk(b.action, b.done)}>
+                    {b.label}
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          ))}
+        </div>
         <div className="flex gap-2">
           <Button
             variant="outline"
@@ -64,6 +193,19 @@ export function RunsList() {
           </Button>
         </div>
       </div>
+
+      {working && (
+        <p className="text-sm text-muted-foreground">Working through the selected Runs...</p>
+      )}
+      {results.length > 0 && (
+        <ul className="space-y-1 text-sm" aria-label="What happened to each Run">
+          {results.map((r) => (
+            <li key={r.id} className={r.ok ? '' : 'text-destructive'}>
+              <span className="font-medium">{r.name}</span>: {r.text}
+            </li>
+          ))}
+        </ul>
+      )}
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Kpi label="Active Runs" value={active.length} />
@@ -83,7 +225,10 @@ export function RunsList() {
       <Card>
         <CardHeader>
           <CardTitle>Runs</CardTitle>
-          <CardDescription>Tick two or more to compare them on one chart.</CardDescription>
+          <CardDescription>
+            Tick Runs to start, pause, stop or delete them together, or two or more to compare them
+            on one chart.
+          </CardDescription>
         </CardHeader>
         <CardContent className="overflow-x-auto">
           {runs.error ? (
@@ -105,7 +250,7 @@ export function RunsList() {
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-8">
-                    <span className="sr-only">Compare</span>
+                    <span className="sr-only">Select</span>
                   </TableHead>
                   <TableHead>Run</TableHead>
                   <TableHead>Trading</TableHead>
@@ -130,7 +275,7 @@ export function RunsList() {
                       <TableCell>
                         <input
                           type="checkbox"
-                          aria-label={`Compare ${run.name}`}
+                          aria-label={`Select ${run.name}`}
                           checked={chosen.includes(run.id)}
                           onChange={() => toggle(run.id)}
                           className="h-4 w-4"

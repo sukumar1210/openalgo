@@ -308,8 +308,46 @@ def test_only_a_run_that_never_traded_can_be_deleted(world, monkeypatch):
     draft = _create(world, name="Draft")
     run_service.delete(draft["id"], world.owner)
     traded = _start(world, _create(world, name="Traded"), monkeypatch)
-    with pytest.raises(RunError):
+    principal = next(iter(run_service.get(traded["id"], world.owner)["accounts"].values()))
+    _order(principal, status="rejected")  # any order at all, even one refused
+    with pytest.raises(RunError, match="Traded has placed orders"):
         run_service.delete(traded["id"], world.owner)
+    assert run_service.get(traded["id"], world.owner)["status"] == "active"  # left as it was
+
+
+def _order(principal, status="complete"):
+    db_session.add(
+        SandboxOrders(
+            orderid=uuid.uuid4().hex, user_id=principal, symbol="RELIANCE", exchange="NSE",
+            action="BUY", quantity=1, price_type="MARKET", product="MIS",
+            order_status=status, pending_quantity=0,
+        )
+    )  # fmt: skip
+    db_session.commit()
+
+
+def test_a_copied_run_started_but_never_traded_is_deleted_and_its_name_freed(world, monkeypatch):
+    from services import run_service
+
+    run = _start(world, _create(world), monkeypatch)
+    principals = list(run_service.get(run["id"], world.owner)["accounts"].values())
+    assert _follows(run["id"])
+    hide = [f"run:{run['id']}", f"member:{run['id']}:alpha", "main"]
+    run_service.set_page_preferences(world.owner, pnl_hidden=hide)
+    assert run_service.delete(run["id"], world.owner)["deleted"] is True
+    assert run_service.page_preferences(world.owner)["pnl_hidden"] == [
+        "main"
+    ]  # a new Run may get its id
+    assert _follows(run["id"]) == []
+    db_session.expire_all()
+    closed = {
+        a.status for a in SandboxAccount.query.filter(SandboxAccount.principal.in_(principals))
+    }
+    assert closed == {"closed"}  # no capital total counts them any more
+    assert len(world.calls["remove"]) == 2  # the sources only it copied are stopped
+    assert run_service.list_runs(world.owner) == []
+    assert run_service.pnl(world.owner)["series"] == []
+    _create(world)  # the name is free again
 
 
 def test_runs_are_refused_while_accounts_are_off(world, monkeypatch):
@@ -432,7 +470,13 @@ def test_the_api_creates_starts_and_refuses_in_the_traders_words(world, monkeypa
     status, paused = _call(runs.act, "POST", run_id=run_id, action="pause")
     assert paused["data"]["status"] == "paused"
     assert _call(runs.act, "POST", run_id=run_id, action="launch")[0] == 404
-    assert _call(runs.delete_run, "DELETE", run_id=run_id)[0] == 400
+    _order(next(iter(paused["data"]["accounts"].values())))
+    status, refused = _call(runs.delete_run, "DELETE", run_id=run_id)
+    assert status == 400 and "has placed orders, so it keeps its record" in refused["message"]
+    db_session.query(SandboxOrders).delete()
+    db_session.commit()
+    status, deleted = _call(runs.delete_run, "DELETE", run_id=run_id)
+    assert status == 200 and deleted["data"]["deleted"] is True
 
 
 # --- the P&L page's data ---------------------------------------------------------

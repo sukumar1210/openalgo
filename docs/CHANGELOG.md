@@ -8,6 +8,24 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Runs: act on several Runs at once, and delete any Run that never traded (fork)
+
+- **New: bulk Start, Pause, Stop and Delete on /runs.** Tick the Runs, press
+  the action, and a dialog names them before anything happens. Each Run is
+  acted on in turn and gets its own line saying what happened; a refusal on
+  one (a stopped Run cannot be started, a Run that traded cannot be deleted)
+  does not stop the others. Compare works as before.
+- **Changed: Delete works for any Run that never placed an order, whatever its
+  status** (it used to be drafts only). Its strategies are stopped and their
+  entries removed, its Sandbox accounts are closed, so the capital totals stop
+  counting them, and its name is free for a new Run.
+- **Still refused:** a Run with any order in any of its accounts, even one
+  rejected or cancelled, keeps its record. Stop it instead.
+- **If a strategy will not stop:** the Run is left stopped, not deleted, and
+  the message names the strategy. Delete it again a minute later.
+- **For developers:** `DELETE /runs/api/runs/<id>` now answers
+  `{"id", "name", "deleted": true}`.
+
 ### Python Strategies: a strategy can no longer be given a Sandbox account of its own (fork)
 
 - **Now refused:** a request to open a strategy's own Sandbox account
