@@ -254,14 +254,12 @@ function Actions({ run }: { run: Run }) {
             onConfirm={() => act('kill')}
           />
         )}
-        {run.status === 'draft' && (
-          <Confirm
-            label="Delete"
-            title={`Delete ${run.name}?`}
-            text="It never traded, so nothing is lost but its definition and its backtests."
-            onConfirm={remove}
-          />
-        )}
+        <Confirm
+          label="Delete"
+          title={`Delete ${run.name}?`}
+          text="Only a Run that never placed an order is deleted: its strategies are stopped, its Sandbox accounts are closed and its name is free again. A Run that placed any order keeps its record and is refused."
+          onConfirm={remove}
+        />
       </div>
       {error && <p className="text-right text-sm text-destructive">{error}</p>}
       {stillRunning.length > 0 && (
