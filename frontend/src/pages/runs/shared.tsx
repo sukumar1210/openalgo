@@ -117,6 +117,10 @@ export function describeEvent(event: RunEvent, direct = false): string {
   switch (event.kind) {
     case 'member_not_let_in':
       return `${d.label} not let in on ${d.day}: ${d.reason}`
+    case 'release_recorded':
+      return `${d.label}: what is compared on a new release was recorded on ${d.release}`
+    case 'release_adopted':
+      return `${d.label} took ${d.release} on ${d.day} (was ${d.previous}); its adapter, declaration, model and rule files compared equal`
     case 'member_did_not_stop':
       return `${d.label} did not stop when asked and is still trading in this Run's account`
     case 'created':
