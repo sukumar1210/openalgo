@@ -36,11 +36,23 @@ so its bytes never change while what it runs changes with every release. Its
 version is therefore the release as well: Research records the installed
 distribution and version (`research.script_replay.launcher_release`, read from
 package metadata, nothing imported) as the version's `dist_version`, so each
-release is a version of its own. A Run frozen on one release refuses to open
-its day once another is installed, saying so on its page ("Edit the Run and
-save it to take the installed release"), and a backtest replay of an older
-release's version refuses likewise, rather than either running a different
-release under the old version's name. An edit to the Run adds a version
+release is a version of its own. When another release is installed, a Run's
+member takes it at the day's open if what is compared is the same there,
+recording a `release_adopted` event; the member runs the installed release, in
+the same account and host entry. Compared (`services/run_release.py`): the
+launcher's entry module, its row in the package's `paper/paper_runs.json`
+(except `monitors_from` and `limits_from`), its model's artifact hash, feature
+version and columns hash in `paper/RELEASE.json`, and for d2 the modules
+`d2_rule`, `d2_filter` and `d2_sizing`; code without comments and docstrings.
+Other imported code is not compared, so a release that changes a strategy there
+must change the row. A difference, or a side that is not known, is refused,
+saying so on the Run's page ("Edit the Run and save it to take the installed
+release"). A member records what is compared when it is defined, or at its next
+open on its own release (`release_recorded`); for members defined on 0.3.25 or
+0.3.26 before this, `services/run_release_known.py` holds it, computed from the
+published wheels. A
+backtest replay of an older release's version still refuses, rather than
+running a different release under the old version's name. An edit to the Run adds a version
 that applies from the next trading day; the day that is trading finishes on
 the version it started with. Versions cannot be changed once written.
 

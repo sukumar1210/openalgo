@@ -42,11 +42,13 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
 from itertools import groupby
+from pathlib import Path
 
 import pytz
 
 from database import research_db as rdb
 from portfolio import run_capital as rc
+from services import run_release, run_release_known
 from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
 
@@ -343,7 +345,12 @@ def _definition(
     whatever the request sent for them is replaced before they are checked
     (docs/design/63-runs/README.md, "Direct Runs").
     """
-    from services.research_hosted_service import _host_configs, _latest_version, follow
+    from services.research_hosted_service import (
+        _host_configs,
+        _latest_version,
+        follow,
+        version_copy,
+    )
     from services.symbol_list_service import get_list
 
     execution = execution or COPY
@@ -448,6 +455,10 @@ def _definition(
         if direct:
             settings["env"] = _member_env(label, raw.get("env"))
             settings["launcher"] = bool(version.dist_version)
+        if version.dist_version:
+            settings["identity"] = _identity(
+                version_copy(settings["code_hash"], settings["file_name"])
+            )
         allocated = rc.allocation(capital, kind, value)
         dependent = bool(raw.get("capital_dependent"))
         fingerprint = rc.fingerprint(
@@ -613,27 +624,88 @@ def _new_reference(member, allocated) -> float:
     return max(REFERENCE_FLOOR, float(allocated))
 
 
-def _release_refusal(member) -> str | None:
-    """Why a member pinned to a launcher cannot run today: another release is installed.
+def _identity(script: Path) -> dict | None:
+    """The launcher's strategy identity in the installed release, or None when it cannot be read."""
+    try:
+        return run_release.strategy_identity(script)
+    except run_release.Unknown as error:
+        logger.warning("Runs: the strategy in %s could not be identified: %s", script.name, error)
+        return None
 
-    A launcher runs whichever algo-trading release is installed; the Run froze
-    the one it was defined on. Copied and direct Runs refuse alike.
+
+def _published_identity(release: str, script: Path) -> dict | None:
+    """What a release published before identities were recorded held for this launcher."""
+    try:
+        launcher = run_release.launcher_name(script)
+    except run_release.Unknown:
+        return None
+    return run_release_known.KNOWN.get(release, {}).get(launcher)
+
+
+def _release_refusal(run, member) -> str | None:
+    """Why a member pinned to a launcher cannot run today: the release changed its strategy.
+
+    A launcher runs whichever algo-trading release is installed. Under another
+    release than the member was last let in on, the member takes it, with an
+    event, if what services/run_release.py compares is the same there; if that
+    changed, or either side is not known, it is refused. Copied and direct Runs refuse alike.
     """
     from research.script_replay import launcher_release
     from services.research_hosted_service import version_copy
 
-    script = _session().get(rdb.ResearchStrategyVersion, member.strategy_version_id)
+    session = _session()
+    script = session.get(rdb.ResearchStrategyVersion, member.strategy_version_id)
     if script is None or not script.dist_version:
         return None
     settings = member.settings
-    installed = launcher_release(version_copy(settings["code_hash"], settings["file_name"]))
-    if installed == script.dist_version:
+    copy = version_copy(settings["code_hash"], settings["file_name"])
+    installed = launcher_release(copy)
+    # A member is immutable, so what it took since it was defined is in the Run's events.
+    pinned, before = script.dist_version, settings.get("identity")
+    for event in (
+        session.query(rdb.StrategyRunEvent)
+        .filter(
+            rdb.StrategyRunEvent.run_id == run.id,
+            rdb.StrategyRunEvent.kind.in_(("release_recorded", "release_adopted")),
+        )
+        .order_by(rdb.StrategyRunEvent.id)
+    ):
+        if event.detail.get("member") == member.id:
+            pinned, before = event.detail["release"], event.detail["identity"]
+    if installed != pinned and not before:
+        before = _published_identity(pinned, copy)
+    if installed == pinned and before:
         return None
-    return (
-        f"{member.label} was added to this Run on {script.dist_version}, and {installed} "
-        "is installed now. Edit the Run and save it to take the installed release; it "
-        "trades from the next trading day."
-    )
+    now = _identity(copy)
+    detail = {
+        "member": member.id,
+        "seat": member.seat,
+        "label": member.label,
+        "day": _today().isoformat(),
+        "release": installed,
+        "identity": now,
+    }
+    if installed != pinned:
+        if before is None:
+            why = f"what its strategy was on {pinned} was not recorded"
+        elif now is None:
+            why = "its strategy there could not be read"
+        elif now != before:
+            changed = ", ".join(k for k in now if now[k] != before.get(k))
+            why = f"its strategy changed ({changed})"
+        else:
+            _event(run.id, "release_adopted", previous=pinned, **detail)
+            session.commit()
+            return None
+        return (
+            f"{member.label} was added to this Run on {pinned}, and {installed} is installed "
+            "now. Edit the Run and save it to take the installed release; it trades from the "
+            f"next trading day. It was not taken automatically: {why}."
+        )
+    if now is not None:
+        _event(run.id, "release_recorded", **detail)
+        session.commit()
+    return None
 
 
 def _ensure_source(run, member, allocated: Decimal) -> rdb.StrategyRunSource:
@@ -646,7 +718,7 @@ def _ensure_source(run, member, allocated: Decimal) -> rdb.StrategyRunSource:
     session = _session()
     source = session.query(rdb.StrategyRunSource).filter_by(fingerprint=member.fingerprint).first()
     settings = member.settings
-    refusal = _release_refusal(member)
+    refusal = _release_refusal(run, member)
     if refusal:
         raise RunError(refusal)
     if source is None:
@@ -841,7 +913,7 @@ def _member_refusal(run, member) -> str | None:
 
     if not get_api_key_for_tradingview(run.owner):
         return "Generate an API key first: a Run's strategies trade with it."
-    return _release_refusal(member)
+    return _release_refusal(run, member)
 
 
 def _enter_members(run, version, day: date) -> None:
@@ -889,6 +961,8 @@ def _enter_members(run, version, day: date) -> None:
                     )
                     continue
             except Exception:
+                # A failed write must not take the event below, or the next member, with it.
+                session.rollback()
                 logger.exception("Run %s: %s could not be set up for %s", run.id, member.label, day)
                 refusal = (
                     f"Today's open could not set up {member.label}. Pause the Run, then Start it, "
