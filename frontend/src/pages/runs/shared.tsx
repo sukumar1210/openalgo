@@ -117,6 +117,10 @@ export function describeEvent(event: RunEvent, direct = false): string {
   switch (event.kind) {
     case 'member_not_let_in':
       return `${d.label} not let in on ${d.day}: ${d.reason}`
+    case 'member_release_recorded':
+      return `${d.label}: its strategy on ${d.release} was recorded`
+    case 'member_release_adopted':
+      return `${d.label} took ${d.release} on ${d.day} (was ${d.previous}); its strategy is unchanged`
     case 'member_did_not_stop':
       return `${d.label} did not stop when asked and is still trading in this Run's account`
     case 'created':

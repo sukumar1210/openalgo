@@ -36,11 +36,20 @@ so its bytes never change while what it runs changes with every release. Its
 version is therefore the release as well: Research records the installed
 distribution and version (`research.script_replay.launcher_release`, read from
 package metadata, nothing imported) as the version's `dist_version`, so each
-release is a version of its own. A Run frozen on one release refuses to open
-its day once another is installed, saying so on its page ("Edit the Run and
-save it to take the installed release"), and a backtest replay of an older
-release's version refuses likewise, rather than either running a different
-release under the old version's name. An edit to the Run adds a version
+release is a version of its own. When another release is installed, a Run's
+member takes it at the day's open if its strategy is the same there, recording a
+`member_release_adopted` event; the member runs the installed release, in the
+same account and host entry. The strategy is the same when the launcher's entry
+module (comments and docstrings aside), its row in the package's
+`paper/paper_runs.json` (except `monitors_from` and `limits_from`) and its
+model hash in `paper/RELEASE.json` all match what the member recorded
+(`services/run_release.py`). Code the entry module imports is not compared, so
+a release that changes a rule there must change the row. A changed strategy, or
+one that cannot be read on either side, is refused, saying so on the Run's page
+("Edit the Run and save it to take the installed release"). A member defined
+before this was recorded records it at its next open on its own release. A
+backtest replay of an older release's version still refuses, rather than
+running a different release under the old version's name. An edit to the Run adds a version
 that applies from the next trading day; the day that is trading finishes on
 the version it started with. Versions cannot be changed once written.
 

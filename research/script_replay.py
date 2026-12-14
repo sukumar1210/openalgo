@@ -92,22 +92,19 @@ class ScriptSettings:
         return data
 
 
-def launcher_release(script: Path) -> str | None:
-    """The installed release a launcher runs, as "<distribution> <version>"; None for any other script.
+def launcher_module(script: Path) -> str | None:
+    """The installed module a launcher hands over to; None for any other script.
 
     A launcher hands over to an installed module with ``runpy.run_module("...")``,
     so its own bytes never change while what it runs changes with every release
-    (algo-trading's Alpha A and RES-1 files are launchers). Its version is that
-    release, read from the distribution's metadata without importing anything.
+    (algo-trading's Alpha A and RES-1 files are launchers).
     """
     import ast
-    from importlib import metadata
 
     try:
         tree = ast.parse(script.read_text(encoding="utf-8"))
     except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
         return None
-    module = None
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and node.args):
             continue
@@ -118,8 +115,18 @@ def launcher_release(script: Path) -> str | None:
             and isinstance(first, ast.Constant)
             and isinstance(first.value, str)
         ):
-            module = first.value
-            break
+            return first.value
+    return None
+
+
+def launcher_release(script: Path) -> str | None:
+    """The installed release a launcher runs, as "<distribution> <version>"; None for any other script.
+
+    Read from the distribution's metadata without importing anything.
+    """
+    from importlib import metadata
+
+    module = launcher_module(script)
     if module is None:
         return None
     dists = metadata.packages_distributions().get(module.split(".")[0], [])
