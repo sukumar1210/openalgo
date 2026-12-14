@@ -48,7 +48,7 @@ import pytz
 
 from database import research_db as rdb
 from portfolio import run_capital as rc
-from services import run_release
+from services import run_release, run_release_known
 from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
 
@@ -633,13 +633,22 @@ def _identity(script: Path) -> dict | None:
         return None
 
 
+def _published_identity(release: str, script: Path) -> dict | None:
+    """What a release published before identities were recorded held for this launcher."""
+    try:
+        launcher = run_release.launcher_name(script)
+    except run_release.Unknown:
+        return None
+    return run_release_known.KNOWN.get(release, {}).get(launcher)
+
+
 def _release_refusal(run, member) -> str | None:
     """Why a member pinned to a launcher cannot run today: the release changed its strategy.
 
     A launcher runs whichever algo-trading release is installed. Under another
     release than the member was last let in on, the member takes it, with an
-    event, if the strategy is the same there; if it changed, or either side
-    cannot be read, it is refused. Copied and direct Runs refuse alike.
+    event, if what services/run_release.py compares is the same there; if that
+    changed, or either side is not known, it is refused. Copied and direct Runs refuse alike.
     """
     from research.script_replay import launcher_release
     from services.research_hosted_service import version_copy
@@ -657,12 +666,14 @@ def _release_refusal(run, member) -> str | None:
         session.query(rdb.StrategyRunEvent)
         .filter(
             rdb.StrategyRunEvent.run_id == run.id,
-            rdb.StrategyRunEvent.kind.in_(("member_release_recorded", "member_release_adopted")),
+            rdb.StrategyRunEvent.kind.in_(("release_recorded", "release_adopted")),
         )
         .order_by(rdb.StrategyRunEvent.id)
     ):
         if event.detail.get("member") == member.id:
             pinned, before = event.detail["release"], event.detail["identity"]
+    if installed != pinned and not before:
+        before = _published_identity(pinned, copy)
     if installed == pinned and before:
         return None
     now = _identity(copy)
@@ -683,7 +694,7 @@ def _release_refusal(run, member) -> str | None:
             changed = ", ".join(k for k in now if now[k] != before.get(k))
             why = f"its strategy changed ({changed})"
         else:
-            _event(run.id, "member_release_adopted", previous=pinned, **detail)
+            _event(run.id, "release_adopted", previous=pinned, **detail)
             session.commit()
             return None
         return (
@@ -692,7 +703,7 @@ def _release_refusal(run, member) -> str | None:
             f"next trading day. It was not taken automatically: {why}."
         )
     if now is not None:
-        _event(run.id, "member_release_recorded", **detail)
+        _event(run.id, "release_recorded", **detail)
         session.commit()
     return None
 
@@ -950,6 +961,8 @@ def _enter_members(run, version, day: date) -> None:
                     )
                     continue
             except Exception:
+                # A failed write must not take the event below, or the next member, with it.
+                session.rollback()
                 logger.exception("Run %s: %s could not be set up for %s", run.id, member.label, day)
                 refusal = (
                     f"Today's open could not set up {member.label}. Pause the Run, then Start it, "

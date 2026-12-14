@@ -1130,15 +1130,33 @@ def test_what_the_account_holds_beyond_its_strategies_is_not_attributed(world, m
 # --------------------------------------------------------------------------- #
 
 
-def _package(root, *, exit_="15:10", code="EXIT = 1", model="m1", monitors=None):
+def _package(
+    root,
+    *,
+    exit_="15:10",
+    code="EXIT = 1",
+    model="m1",
+    monitors=None,
+    kind="res1",
+    features="f1",
+    columns="c1",
+    rule="LIMIT = 5",
+):
     """A stand-in for an installed release: the adapter, its declaration and its model hash."""
     (root / "_oa").mkdir(parents=True, exist_ok=True)
     (root / "paper").mkdir(exist_ok=True)
     (root / "__init__.py").write_text("")
     (root / "_oa" / "x_adapter.py").write_text(f'"""release notes {model}{exit_}"""\n{code}\n')
-    row = {"launcher": "x_launcher", "model": "res1", "exit": exit_, "monitors_from": monitors}
+    for name in ("d2_rule", "d2_filter", "d2_sizing"):
+        (root / "paper" / f"{name}.py").write_text(f'"""notes {exit_}"""\n{rule}\n')
+    row = {"launcher": "x_launcher", "model": kind, "exit": exit_, "monitors_from": monitors}
     (root / "paper" / "paper_runs.json").write_text(json.dumps({"runs": [row]}))
-    (root / "paper" / "RELEASE.json").write_text(json.dumps({"res1_artifact_sha256": model}))
+    meta = {
+        "res1_artifact_sha256": model,
+        "res1_feature_version": features,
+        "res1_columns_hash": columns,
+    }
+    (root / "paper" / "RELEASE.json").write_text(json.dumps(meta))
 
 
 @pytest.fixture
@@ -1184,7 +1202,7 @@ def test_a_release_that_leaves_the_strategy_alone_is_taken_the_same_day(
 
     assert _next_open(world, monkeypatch, run) == ["Alpha"]
     assert list(world.host.entries) == [entry]  # the same entry: history carries on
-    (event,) = _events(run["id"], "member_release_adopted")
+    (event,) = _events(run["id"], "release_adopted")
     assert (event["previous"], event["release"]) == ("algo 1", "algo 2")
 
 
@@ -1194,6 +1212,8 @@ def test_a_release_that_leaves_the_strategy_alone_is_taken_the_same_day(
         ({"exit_": "13:30"}, "declaration"),
         ({"code": "EXIT = 2"}, "code"),
         ({"model": "m2"}, "model"),
+        ({"features": "f2"}, "features"),
+        ({"columns": "c2"}, "columns"),
     ],
 )
 def test_PLANTED_a_release_that_changes_the_strategy_is_refused(
@@ -1205,7 +1225,7 @@ def test_PLANTED_a_release_that_changes_the_strategy_is_refused(
     assert _next_open(world, monkeypatch, run) == []
     (event,) = _events(run["id"], "member_not_let_in")
     assert f"its strategy changed ({named})" in event["reason"]
-    assert _events(run["id"], "member_release_adopted") == []
+    assert _events(run["id"], "release_adopted") == []
 
 
 def test_PLANTED_a_strategy_that_cannot_be_read_is_refused(world, monkeypatch, release, tmp_path):
@@ -1236,3 +1256,45 @@ def test_a_member_defined_before_identities_needs_one_open_on_its_own_release(
     else:
         assert world.host.add == []
         assert "was not recorded" in _events(run["id"], "member_not_let_in")[0]["reason"]
+
+
+def test_PLANTED_a_release_that_changes_the_d2_rule_is_refused(world, monkeypatch, release):
+    release("algo 1", kind="d2")
+    run = _release_run(world, monkeypatch)
+    release("algo 2", kind="d2", rule="LIMIT = 6")
+
+    assert _next_open(world, monkeypatch, run) == []
+    assert "its strategy changed (rule)" in _events(run["id"], "member_not_let_in")[0]["reason"]
+
+
+@pytest.mark.parametrize("change, let_in", [({}, ["Alpha"]), ({"code": "EXIT = 2"}, [])])
+def test_a_member_on_a_published_release_is_compared_with_what_it_held(
+    world, monkeypatch, release, change, let_in
+):
+    from services import run_release, run_release_known, run_service
+
+    held = run_release.strategy_identity(world.scripts / "alpha.py")
+    monkeypatch.setitem(run_release_known.KNOWN, "algo 1", {"x_launcher": held})
+    with monkeypatch.context() as before:
+        before.setattr(run_service, "_identity", lambda script: None)  # none recorded
+        run = _create(world, members=[_member("alpha", "Alpha", env={"ALGO_PAPER_RUN": "a1"})])
+    release("algo 2", **change)
+    _start(world, run, monkeypatch)
+
+    assert [kw["name"] for _sid, kw in world.host.add] == let_in
+
+
+def test_a_member_whose_write_fails_does_not_take_the_next_one_with_it(world, monkeypatch):
+    from database import research_db as rdb
+    from services import run_service
+
+    def broken(run, member):
+        if member.label == "Alpha":  # a write the database refuses, as a locked file would
+            rdb.db_session.add(rdb.StrategyRunEvent(run_id=run.id, kind=None))
+            rdb.db_session.commit()
+
+    monkeypatch.setattr(run_service, "_release_refusal", broken)
+    run = _start(world, _create(world), monkeypatch)
+
+    assert [kw["name"] for _sid, kw in world.host.add] == ["Beta"]
+    assert _events(run["id"], "member_not_let_in")[0]["label"] == "Alpha"
