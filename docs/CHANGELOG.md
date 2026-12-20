@@ -8,6 +8,16 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### MCP: an assistant can no longer switch between Analyze and Live (fork)
+
+- **Now refused:** the MCP tool `analyzer_toggle` changes nothing, over stdio
+  and over HTTP, and answers that the operator disabled it. The mode is changed
+  only in the OpenAlgo UI, with the Live/Analyze switch at the top of every
+  page. A wrong call used to turn simulated orders into real ones.
+- **Unchanged:** `analyzer_status` still reads the mode and the tool is still
+  listed. `POST /api/v1/analyzer/toggle` still works for a program holding your
+  API key, except in Semi-Auto mode, as before.
+
 ### Runs: act on several Runs at once, and delete any Run that never traded (fork)
 
 - **New: bulk Start, Pause, Stop and Delete on /runs.** Tick the Runs, press

@@ -374,11 +374,7 @@ Am I in simulated (analyzer) or live mode?
 
 ### `analyzer_toggle`
 
-Flip between simulated and live trading. Analyzer mode returns `SB-xxx` pseudo-orderids without touching the broker — perfect for testing strategies end-to-end.
-
-**Prompts:**
-- *"Switch to analyzer mode before I test this strategy"*
-- *"Turn off analyzer — I want to go live"*
+Disabled by the operator. It changes nothing and answers that the mode can only be changed in the OpenAlgo UI, with the Live/Analyze switch at the top of every page. Analyzer mode returns `SB-xxx` pseudo-orderids without touching the broker, so switch to it yourself before asking the assistant to test a strategy.
 
 ---
 
@@ -494,7 +490,7 @@ Real strength shows when the assistant chains tools on its own. Example prompts:
 
 > *"Set up a NIFTY iron condor for next week's expiry. Find the expiry, pull the option chain, use OTM5 strikes on both sides, calculate the margin required, and — only if margin is under ₹1L — place it in analyzer mode using 1 lot per leg."*
 
-The assistant will chain: `get_expiry_dates` → `get_option_chain` → `get_option_symbol` (for lot size) → `calculate_margin` → `analyzer_status` / `analyzer_toggle` → `place_options_multi_order`.
+The assistant will chain: `get_expiry_dates` → `get_option_chain` → `get_option_symbol` (for lot size) → `calculate_margin` → `analyzer_status` → `place_options_multi_order`.
 
 **2. Pre-market checklist:**
 
@@ -531,7 +527,7 @@ Chains: `cancel_all_orders` → `close_all_positions` → `get_trade_book` → `
 
 ## Safety Tips
 
-- Start in **analyzer mode** (`analyzer_toggle True`) while you get comfortable — orders look real but never leave OpenAlgo.
+- Start in **analyzer mode** (switch to it in the OpenAlgo UI; the assistant cannot) while you get comfortable — orders look real but never leave OpenAlgo.
 - Use phrases like *"only if margin is under X"* or *"ask me to confirm before placing"* — the assistant will pause for your OK.
 - Use a unique `strategy` name per use-case (e.g., *"use strategy 'nifty scalper'"*) so MCP-driven activity is cleanly separable from manual orders in logs.
 - For live trading, set up the OpenAlgo Telegram bot and ask the assistant to *"send a Telegram alert after every order fill"* — you get a realtime feed without staring at the screen.

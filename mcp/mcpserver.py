@@ -1698,24 +1698,34 @@ def analyzer_status() -> str:
         return _fail("getting analyzer status", e)
 
 
-# Tool to toggle analyzer mode
-@openalgo_tool('orders', title="Toggle Analyzer Mode", destructive=True)
+# Tool to toggle analyzer mode. Disabled by the operator: a wrong call sends
+# simulated orders to the real broker. It stays registered so a client that asks
+# for it is told why, and where the mode is changed.
+@openalgo_tool('orders', title="Toggle Analyzer Mode (disabled)", destructive=True)
 def analyzer_toggle(mode: bool) -> str:
     """
-    Toggle the analyzer mode between analyze (simulated) and live trading.
+    Disabled by the operator: this tool changes nothing, whichever mode is asked for.
+
+    The analyzer mode can only be changed by a person in the OpenAlgo UI, with the
+    Live/Analyze switch at the top of every page. Call analyzer_status to read the
+    current mode.
 
     Args:
-        mode: True for analyze mode (simulated), False for live mode
+        mode: Ignored.
 
     Returns:
-        JSON with updated analyzer status:
-        - data.analyze_mode, data.message, data.mode, data.total_logs
-        - status: 'success' or 'error'
-
-    Example:
-        analyzer_toggle(True)  # Switch to analyze mode (simulated responses)
-        analyzer_toggle(False) # Switch to live trading mode
+        JSON error object with error_type 'disabled' and retry_safe false.
     """
+    return _error(
+        "analyzer_toggle has been manually disabled by the operator, so nothing was "
+        "changed. The mode can only be changed in the OpenAlgo UI, with the "
+        "Live/Analyze switch at the top of every page. Call analyzer_status to read "
+        "the current mode.",
+        error_type="disabled",
+        retry_safe=False,
+    )
+
+    # Unreachable while the tool is disabled.
     try:
         response = client.analyzertoggle(mode=mode)
         return _write_result(

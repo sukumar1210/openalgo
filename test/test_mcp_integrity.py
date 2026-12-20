@@ -414,6 +414,30 @@ def test_analyzer_toggle_timeout_points_at_analyzer_status(server):
     assert err["verify_with"] == "analyzer_status"
 
 
+@pytest.mark.parametrize("mode", [True, False])
+def test_analyzer_toggle_is_disabled_and_reaches_nothing(server, monkeypatch, mode):
+    """The operator disabled it: a wrong call sends simulated orders to the real
+    broker. Called as the HTTP dispatcher calls it, and it stays registered so a
+    client is told why."""
+
+    class RecordsEveryCall:
+        def __getattr__(self, name):
+            calls.append(name)
+            return lambda *args, **kwargs: {"status": "success"}
+
+    calls: list[str] = []
+    monkeypatch.setattr(server, "client", RecordsEveryCall())
+
+    out = json.loads(get_tool_callable("analyzer_toggle")(mode=mode))
+
+    assert calls == [], "analyzer_toggle reached the OpenAlgo client"
+    err = out[server.DATA_KEY]["error"]
+    assert err["error_type"] == "disabled"
+    assert "manually disabled by the operator" in err["message"]
+    assert "OpenAlgo UI" in err["message"]
+    assert server.TOOL_META["analyzer_toggle"].registered
+
+
 def test_no_tool_returns_a_bare_error_string():
     """Every failure path must go through _error/_fail.
 
