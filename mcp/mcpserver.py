@@ -1698,9 +1698,9 @@ def analyzer_status() -> str:
         return _fail("getting analyzer status", e)
 
 
-# Tool to toggle analyzer mode. Disabled by the operator: a wrong call sends
-# simulated orders to the real broker. It stays registered so a client that asks
-# for it is told why, and where the mode is changed.
+# Tool to toggle analyzer mode. Disabled by the operator: a wrong call switches
+# simulated orders to live and sends them to the real broker. It stays registered
+# so a client that asks for it is told why, and where the mode is changed.
 @openalgo_tool('orders', title="Toggle Analyzer Mode (disabled)", destructive=True)
 def analyzer_toggle(mode: bool) -> str:
     """

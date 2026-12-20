@@ -416,9 +416,9 @@ def test_analyzer_toggle_timeout_points_at_analyzer_status(server):
 
 @pytest.mark.parametrize("mode", [True, False])
 def test_analyzer_toggle_is_disabled_and_reaches_nothing(server, monkeypatch, mode):
-    """The operator disabled it: a wrong call sends simulated orders to the real
-    broker. Called as the HTTP dispatcher calls it, and it stays registered so a
-    client is told why."""
+    """The operator disabled it: a wrong call switches simulated orders to live.
+    Called as the HTTP dispatcher calls it, and it stays registered so a client is
+    told why."""
 
     class RecordsEveryCall:
         def __getattr__(self, name):
