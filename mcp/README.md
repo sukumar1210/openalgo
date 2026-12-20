@@ -136,10 +136,10 @@ install.
 
 ### Read-only mode
 
-The single most useful setting while you are getting comfortable. Unlike
-analyzer mode, which the assistant can switch off by itself with
-`analyzer_toggle`, read-only is enforced at startup and the model has no
-tool that can undo it:
+The single most useful setting while you are getting comfortable. It is
+enforced at startup and the model has no tool that can undo it. Nor can the
+assistant leave analyzer mode by itself: `analyzer_toggle` is disabled, and
+the mode is only changed in the OpenAlgo UI. To turn read-only mode on:
 
 ```json
 {
@@ -285,7 +285,7 @@ The MCP server provides the following categories of tools:
 - `get_timings` - Get exchange trading timings for a date (date is optional — defaults to today)
 - `check_holiday` - Quick pre-trade check: is a given date a holiday on a specific exchange?
 - `analyzer_status` - Get current analyzer mode status
-- `analyzer_toggle` - Toggle between analyze (simulated) and live trading mode
+- `analyzer_toggle` - Disabled by the operator. It changes nothing and answers that the mode is only changed in the OpenAlgo UI, with the Live/Analyze switch at the top of every page
 - `calculate_margin` - Calculate margin requirements for positions
 
 ## Usage Examples
