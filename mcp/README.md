@@ -274,8 +274,10 @@ Runs are strategies trading together in the Sandbox with their own capital.
 - `run_pause` - Pause a trading Run
 
 Every start and pause sends the operator a WhatsApp message, and the tool's
-answer says whether it went out. Stopping a Run for good and the Kill switch
-are not offered over MCP. Over the hosted (HTTP) transport the first two need
+answer says whether it went out. One Run can be started 3 times a minute and 10
+an hour, and paused as often (`RUN_CHANGE_RATE_LIMIT`); past that the call is
+refused as `rate_limited`. Stopping a Run for good and the Kill switch are not
+offered over MCP. Over the hosted (HTTP) transport the first two need
 the `read:runs` scope and the last two `write:runs`; `OPENALGO_MCP_READ_ONLY=1`
 drops the last two on either transport.
 

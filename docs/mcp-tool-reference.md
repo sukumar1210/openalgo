@@ -400,7 +400,7 @@ One Run's state, and each of its strategies': running, waiting for its start tim
 
 ### `run_start`
 
-Start a Run, or resume a paused one. You get a WhatsApp message, and the answer says whether it went out. A Run already trading is refused as `unchanged`.
+Start a Run, or resume a paused one. You get a WhatsApp message, and the answer says whether it went out. A Run already trading is refused as `unchanged`, and one started too often as `rate_limited`.
 
 **Prompt:** *"Start the Morning Run"*
 
@@ -408,7 +408,7 @@ Start a Run, or resume a paused one. You get a WhatsApp message, and the answer 
 
 ### `run_pause`
 
-Pause a trading Run. Its strategies stop, and what its accounts hold stays until the square-off. You get a WhatsApp message. A strategy that did not stop is named: pause the Run again to ask it again.
+Pause a trading Run. Its strategies stop, and what its accounts hold stays until the square-off. You get a WhatsApp message. A strategy that did not stop is named: pause the Run again to ask it again. You are not messaged again if the answer is the same.
 
 **Prompt:** *"Pause the Morning Run"*
 

@@ -1014,14 +1014,21 @@ def _stop_members(run) -> tuple[list[str], list[str]]:
     entries = host.run_member_entries(run.id)
     for host_id, _config in entries:
         host.clear_run_day(host_id)
-    stopped, alive = [], []
-    for host_id, config in entries:
-        ok, _message = host.stop_strategy_process(host_id)
-        if not ok and host._strategy_may_still_be_running(host_id):
-            alive.append(config.get("name") or host_id)
-        else:
-            stopped.append(host_id)
-    return stopped, alive
+    failed = [entry for entry in entries if not host.stop_strategy_process(entry[0])[0]]
+    alive = _still_running(failed)
+    stopped = [host_id for host_id, _config in entries if host_id not in alive]
+    return stopped, list(alive.values())
+
+
+def _still_running(entries) -> dict[str, str]:
+    """Of these member entries, the ones the host still sees as alive: host id to name."""
+    import blueprints.python_strategy as host
+
+    return {
+        host_id: config.get("name") or host_id
+        for host_id, config in entries
+        if host._strategy_may_still_be_running(host_id)
+    }
 
 
 def _hold(run, action: str) -> tuple[list[str], list[str]]:
@@ -1289,10 +1296,12 @@ def pause_once(run_id: int, owner: str) -> dict:
     Except a paused Run with a strategy that did not stop: pausing it again is how
     that strategy is asked again.
     """
+    import blueprints.python_strategy as host
+
     run = _run(run_id, owner)
     with _member_locks.hold(run.id):
         _session().refresh(run)
-        asks_again = run.status == "paused" and _member_still_running(run)
+        asks_again = run.status == "paused" and _still_running(host.run_member_entries(run.id))
         if run.status != "active" and not asks_again:
             raise RunUnchanged(
                 f"{run.name} is not trading (it is {run.status}), so nothing was changed."
@@ -1300,13 +1309,28 @@ def pause_once(run_id: int, owner: str) -> dict:
         return pause(run_id, owner)
 
 
-def _member_still_running(run) -> bool:
-    import blueprints.python_strategy as host
+def names_and_states(owner: str) -> list[dict]:
+    """Every Run's id, name and state, newest first, and nothing worked out about it."""
+    runs = _session().query(rdb.StrategyRun).filter_by(owner=owner)
+    return [
+        {"id": run.id, "name": run.name, "state": run.status}
+        for run in runs.order_by(rdb.StrategyRun.created_at.desc())
+    ]
 
-    return any(
-        host._strategy_may_still_be_running(host_id)
-        for host_id, _config in host.run_member_entries(run.id)
-    )
+
+def name_and_state(run_id: int, owner: str) -> dict:
+    run = _run(run_id, owner)
+    return {"name": run.name, "state": run.status}
+
+
+def state_after_failure(run_id: int, owner: str) -> str:
+    """The state a start or pause that raised left behind, or "unknown"."""
+    try:
+        _session().rollback()  # read again, not from what the failed call held
+        return name_and_state(run_id, owner)["state"]
+    except Exception:
+        logger.exception("Run %s: its state could not be read after a failure", run_id)
+        return "unknown"
 
 
 def kill(run_id: int, owner: str) -> dict:

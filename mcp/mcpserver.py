@@ -2579,14 +2579,15 @@ _RUN_STATE_TOOL = "run_get"
 #: The hosted client making this call, set by blueprints/mcp_http.py. Over stdio
 #: the session itself says who is connected.
 HTTP_CLIENT_NAME: ContextVar[str | None] = ContextVar("http_client_name", default=None)
-_CLIENT_NAME_MAX = 40
+#: The longest caller /api/v1/runs accepts.
+_CALLER_MAX = 40
 
 
 def _caller() -> str:
     """What is asking, for the operator's message: "MCP client <name>", or just "MCP".
 
-    A client picks its own name, so anything that could pass for another line or
-    for formatting in that message is taken out.
+    A client picks its own name, so only plain letters, digits and hyphens are kept:
+    nothing that could format that message, start a line of it or make a link.
     """
     name = HTTP_CLIENT_NAME.get()
     if name is None:
@@ -2594,8 +2595,8 @@ def _caller() -> str:
             name = mcp.get_context().session.client_params.clientInfo.name
         except (AttributeError, ValueError):  # no session, or one that did not say
             name = ""
-    name = " ".join(re.sub(r"[^\w .-]", " ", name).split())[:_CLIENT_NAME_MAX]
-    return f"MCP client {name}" if name else "MCP"
+    name = " ".join(re.sub(r"[^A-Za-z0-9-]", " ", name).split())
+    return f"MCP client {name}"[:_CALLER_MAX].strip() if name else "MCP"
 
 
 def _runs_request(path: str, action: str, *, write: bool = False, **body: Any) -> str:
@@ -2627,16 +2628,16 @@ def _runs_request(path: str, action: str, *, write: bool = False, **body: Any) -
 
     # Every refusal names its type; an answer without one did not come from the Runs API.
     error_type = answer.get("error_type", "unavailable")
-    unfinished = write and error_type == "unavailable"
-    return _error(
-        answer.get("message") or f"OpenAlgo gave no usable answer while {action}.",
-        error_type=error_type,
-        **(
-            {"retry_safe": False, "verify_first": True, "verify_with": _RUN_STATE_TOOL}
-            if unfinished
-            else {}
-        ),
-    )
+    message = answer.get("message") or f"OpenAlgo gave no usable answer while {action}."
+    if write and error_type == "unavailable":
+        return _error(
+            message,
+            error_type=error_type,
+            retry_safe=False,
+            verify_first=True,
+            verify_with=_RUN_STATE_TOOL,
+        )
+    return _error(message, error_type=error_type)
 
 
 @openalgo_tool('runs', title="List Runs")

@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import collections
 import contextvars
-import functools
 import hashlib
 import json
 import os
@@ -966,12 +965,11 @@ def _run_tool_call(
             jti=jti,
         )
 
-    # A Run change names its caller to the operator. The call runs in a context of
-    # its own, so the name ends with it.
-    if needed == SCOPE_WRITE_RUNS:
-        context = contextvars.copy_context()
-        context.run(_load_mcpserver_module().HTTP_CLIENT_NAME.set, _client_name(client_id))
-        fn = functools.partial(context.run, fn)
+    # A Run change names its caller to the operator, for this call only: see the finally.
+    changes_run = needed == SCOPE_WRITE_RUNS
+    if changes_run:
+        caller = _load_mcpserver_module().HTTP_CLIENT_NAME
+        previous = caller.set(_client_name(client_id))
 
     started = time.perf_counter()
     outcome = "success"
@@ -985,6 +983,9 @@ def _run_tool_call(
         outcome = "error"
         logger.exception(f"[MCP tool] {tool_name} raised: {e}")
         result_text = None
+    finally:
+        if changes_run:
+            caller.reset(previous)
     duration_ms = int((time.perf_counter() - started) * 1000)
 
     _audit_log(

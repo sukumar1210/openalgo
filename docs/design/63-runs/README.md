@@ -441,6 +441,7 @@ call. Start and Pause undo each other and need no such step.
 | No Run with that id | `not_found` | 404 |
 | Starting a Run already trading, or pausing one that is not | `unchanged` | 409 |
 | A Run's own rule, such as starting a stopped Run | `refused` | 400 |
+| One Run started, or paused, too often | `rate_limited` | 429 |
 | The state could not be read, or the change did not finish | `unavailable` | 503 |
 
 `unavailable` is never an empty list or a Run shown as stopped. After a start
@@ -450,14 +451,34 @@ again: that asks the strategy again.
 
 **The operator is told of every start and pause**, by the endpoint and so
 whoever called it: the action, the Run, who asked and through what, the result
-and the time. An MCP client is named as it named itself (`over MCP client
-ChatGPT`); a program calling the endpoint can name itself with `source`, and is
-`API` if it does not. The API key has no label to show. `services/notifier.py` is the one door. `notify(text)` knows no
-channel; a channel is a class with `send` and a line in `NOTIFIERS`. WhatsApp,
-through the paired device, is the only one, and there is no fallback. A message
-that did not go out leaves the change in place and comes back as
-`notification.sent` false with the reason, and a `warning`. A change that failed
-sends nothing.
+and the time. An MCP client is named as it named itself (`over "MCP client
+ChatGPT"`); a program calling the endpoint can name itself with `source`, and is
+`API` if it does not. A name is plain letters, digits, spaces and hyphens, 40 at
+most, and in quotes, so it cannot format the message or put a link in it. The
+API key has no label to show.
+
+`services/notifier.py` is the one door. `notify(text)` knows no channel; a
+channel is a class with `send` and a line in `NOTIFIERS`. WhatsApp, through the
+paired device, is the only one, and there is no fallback. A message that did not
+go out leaves the change in place and comes back as `notification.sent` false
+with the reason, and a `warning`.
+
+**A change that did not finish is told too.** The state is saved before the day
+is opened or the strategies are stopped, so a failure after that can leave a Run
+trading, or a strategy running in a paused one. The message then starts
+`CRITICAL: Run start did not finish` and gives the state as it is now, or
+`unknown`, and the caller gets `unavailable`. Only a refusal that changed nothing
+is told to the caller alone.
+
+**The chat cannot be flooded**, because an account that sends too many messages
+can be banned from WhatsApp and this is the operator's only alert channel. One
+Run can be started 3 times a minute and 10 an hour, and paused as often, counted
+apart so that a loop of starts cannot use up the pause (`RUN_CHANGE_RATE_LIMIT`).
+Past that the call is refused, nothing is done and no message is sent. A call
+that leaves the state as it was and would only repeat the last message about that
+Run, such as asking a strategy that will not stop again, sends none for 15
+minutes. A state that did change is always told. Both are kept in memory, so a
+restart of OpenAlgo starts them afresh.
 
 **Scopes.** `write:runs` is granted like `write:orders`: only while
 `MCP_OAUTH_WRITE_SCOPE_ENABLED` is on, with a fresh 2FA code when the admin asks

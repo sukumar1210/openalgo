@@ -43,7 +43,13 @@ fix, live in [docs/releases](releases/).
   `POST /api/v1/runs` for any program holding your API key.
 - **You are told.** Every start and pause made this way sends you a WhatsApp
   message naming the Run, the action, who asked and the result. If it cannot be
-  sent, the change stands and the answer says the message did not go out.
+  sent, the change stands and the answer says the message did not go out. A start
+  or pause that failed part of the way is told as CRITICAL, with the Run's state
+  as it is now.
+- **A loop cannot flood your WhatsApp.** One Run can be started 3 times a minute
+  and 10 an hour, and paused as often, this way; past that the call is refused
+  and nothing is done. Change it with `RUN_CHANGE_RATE_LIMIT` in `.env`. The Runs
+  page has no such limit.
 - **Not offered, on purpose:** stopping a Run for good, the Kill switch, and
   creating, editing or deleting a Run. Use the Runs page.
 - **Hosted MCP clients** (ChatGPT, Claude on the web) need the new scopes
