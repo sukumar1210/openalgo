@@ -1,10 +1,12 @@
 import functools
+import importlib.util
 import json
 import os
 import re
 import sys
 from contextvars import ContextVar
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -135,7 +137,7 @@ def _to_json(payload: Any) -> str:
 #     order" before asking the user to approve the call.
 #   * Toolset membership, so an operator can boot a narrower server
 #     (OPENALGO_MCP_TOOLSETS / OPENALGO_MCP_READ_ONLY) instead of
-#     exposing all 53 tools to every client.
+#     exposing all 59 tools to every client.
 #   * Output risk, which selects the trust-boundary warning wrapped
 #     around the response.
 #
@@ -2707,6 +2709,124 @@ def run_pause(run_id: int) -> str:
         operator's message was sent. If there is a warning, tell the user.
     """
     return _runs_request("pause", "pausing the Run", write=True, run_id=run_id, source=_caller())
+
+
+# What the Runs did, from the files OpenAlgo holds on this server: read only, and
+# no call to OpenAlgo. mcp/run_state.py has the rules.
+
+
+def _load_run_state():
+    """mcp/run_state.py, by its path: this directory is no package, and no import path over HTTP."""
+    path = Path(__file__).with_name("run_state.py")
+    spec = importlib.util.spec_from_file_location("openalgo_mcp_run_state", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+run_state = _load_run_state()
+
+
+def _run_state_answer(read, *args: Any) -> str:
+    """One answer of run_state as JSON, or why there is none as a tool error."""
+    try:
+        return json.dumps(read(run_state.state_root(), *args), indent=2, default=str)
+    except run_state.BadArgument as e:
+        return _error(str(e), error_type="invalid")
+    except run_state.SourceUnavailable as e:
+        return _error(str(e), error_type="unavailable")
+    except Exception as e:
+        return _fail("reading the Runs' records", e)
+
+
+@openalgo_tool('runs', title="Runs Status", open_world=False)
+def runs_status() -> str:
+    """
+    Every Run's state, with each strategy's own health report and its last session.
+
+    Returns:
+        JSON with rows: run, state (draft, active, paused or stopped) and strategies.
+        Each strategy has status (health ok, warning, fault or unknown, with its
+        message) and last_session (day, the stage it reached, whether it ended).
+        {"unavailable": why} in place of a part means it could not be read: not that
+        it is fine, or never ran. Whether a Run is set up correctly is not included.
+    """
+    return _run_state_answer(run_state.runs_status)
+
+
+@openalgo_tool('runs', title="Run Ledger", open_world=False)
+def run_ledger(run: str, last_n: int = 30) -> str:
+    """
+    A Run's latest ledger rows, one per session, oldest first.
+
+    Args:
+        run: The Run's name, from runs_status
+        last_n: How many rows, at least 1. At most 200 are returned.
+
+    Returns:
+        JSON with rows (session, status, gross_bps, net_costed_bps, explicit_cost_bps,
+        symbol), truncated and total
+    """
+    return _run_state_answer(run_state.run_ledger, run, last_n)
+
+
+@openalgo_tool('runs', title="Run Audit", open_world=False)
+def run_audit(run: str, date: str, events: list[str] | None = None) -> str:
+    """
+    A Run's audit events of one day, in order.
+
+    Args:
+        run: The Run's name, from runs_status
+        date: YYYY-MM-DD
+        events: Only these event types, e.g. ["UNIVERSE_READY", "LATE_ENTRY"]. All if omitted.
+
+    Returns:
+        JSON with rows (event_type, seq, timestamp, severity, error_code, component,
+        symbol, detail), truncated and total. At most the first 200 are returned.
+    """
+    return _run_state_answer(run_state.run_audit, run, date, events)
+
+
+@openalgo_tool('runs', title="Run Events", open_world=False)
+def run_events(run: str | None = None, last_n: int = 50) -> str:
+    """
+    What OpenAlgo did with the Runs' strategies at each open, newest first: day_opened,
+    member_not_let_in and release_adopted.
+
+    Args:
+        run: The Run's name, from runs_status. Every Run if omitted.
+        last_n: How many, at least 1. At most 200 are returned.
+
+    Returns:
+        JSON with rows (run, kind, detail, at), truncated and total. at is in UTC.
+    """
+    return _run_state_answer(run_state.run_events, run, last_n)
+
+
+@openalgo_tool('runs', title="Deploy Status", open_world=False)
+def deploy_status() -> str:
+    """
+    What the deploy pipeline last wrote down: the release that is live, the one asked for
+    and when it was deployed.
+
+    Returns:
+        JSON with deploy (the pipeline's own fields) and written, when it wrote them.
+        Anything since then is not in it.
+    """
+    return _run_state_answer(run_state.deploy_status)
+
+
+@openalgo_tool('runs', title="Snapshot Status", open_world=False)
+def snapshot_status() -> str:
+    """
+    The D2 closes snapshot file, and which closes each D2 Run used today.
+
+    Returns:
+        JSON with snapshot (size, header, when it was written, how many names have no
+        close), day, and sources_used_today per Run. {"unavailable": why} in place of a
+        part means it could not be read.
+    """
+    return _run_state_answer(run_state.snapshot_status)
 
 
 _finalize_registry()

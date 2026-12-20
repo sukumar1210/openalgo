@@ -249,8 +249,9 @@ def test_stop_kill_and_the_rest_are_not_offered(app, run):
         assert "Unknown tool" in _rpc(app, f"run_{action}", run_id=run["id"])["error"]["message"]
     client = app.test_client()
     assert client.delete(f"/api/v1/runs/{run['id']}", json={"apikey": KEY}).status_code == 404
-    tools = {name for name in mcp_tool_registry.TOOL_SCOPES if name.startswith("run")}
-    assert tools == {"runs_list", "run_get", "run_start", "run_pause"}
+    scopes = mcp_tool_registry.TOOL_SCOPES
+    writes = {name for name in scopes if scopes[name] == mcp_tool_registry.SCOPE_WRITE_RUNS}
+    assert writes == {"run_start", "run_pause"}
 
 
 def test_write_runs_is_granted_as_write_orders_is(app, monkeypatch):

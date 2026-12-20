@@ -126,7 +126,7 @@ envelope on.
 
 | Variable | Default | Description |
 |---|---|---|
-| `OPENALGO_MCP_READ_ONLY` | `0` | `1` drops every tool that can change broker state or send anything outward. The server then advertises 39 read-only tools and refuses the rest, even if a client asks for them by name. |
+| `OPENALGO_MCP_READ_ONLY` | `0` | `1` drops every tool that can change broker state or send anything outward. The server then advertises 45 read-only tools and refuses the rest, even if a client asks for them by name. |
 | `OPENALGO_MCP_TOOLSETS` | all | Comma-separated subset of `orders`, `account`, `marketdata`, `research`, `utility`, `runs`. Unknown names are ignored and logged. |
 | `OPENALGO_MCP_TRUST_ENVELOPE` | `1` | `0` returns bare tool payloads instead of the trust-boundary envelope described below. |
 
@@ -280,6 +280,19 @@ refused as `rate_limited`. Stopping a Run for good and the Kill switch are not
 offered over MCP. Over the hosted (HTTP) transport the first two need
 the `read:runs` scope and the last two `write:runs`; `OPENALGO_MCP_READ_ONLY=1`
 drops the last two on either transport.
+
+What the Runs did, read from OpenAlgo's own files on the server (`read:runs`):
+- `runs_status` - Every Run's state, with each strategy's health report and last session
+- `run_ledger` - A Run's latest ledger rows, one per session
+- `run_audit` - A Run's audit events of one day
+- `run_events` - What OpenAlgo did with the Runs' strategies at each open
+- `deploy_status` - The release the deploy pipeline last wrote down
+- `snapshot_status` - The D2 closes snapshot, and which closes each D2 Run used today
+
+These read the directory holding `db/`, `strategies/` and `paper_data/`: this
+install's own (`/app` in the container), else `/srv/data/openalgo`. Set
+`OPENALGO_STATE` if it is elsewhere. A file that cannot be read is an
+`unavailable` error naming it, never an empty answer.
 
 ### Instrument Search
 - `search_instruments` - Search for trading instruments

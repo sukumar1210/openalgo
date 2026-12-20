@@ -60,6 +60,20 @@ fix, live in [docs/releases](releases/).
   pausing one that is not. A state that could not be read is an error saying so,
   never an empty list or a Run shown as stopped.
 
+### Runs: an assistant can read what they did over MCP (fork)
+
+- **New: six read-only MCP tools.** `runs_status` (each Run's state, health
+  report and last session), `run_ledger`, `run_audit`, `run_events`,
+  `deploy_status` and `snapshot_status`. They need the `read:runs` scope and
+  stay available with `OPENALGO_MCP_READ_ONLY=1`.
+- **A missing file is an error naming it,** never an empty list, and a health
+  report that is out of date reads as unknown. Secrets are redacted.
+- **Not covered:** whether a Run is set up correctly, and the records of a Run
+  that has been stopped or has several strategies. `deploy_status` is
+  unavailable until algo-trading's deploy pipeline writes its file.
+- **If OpenAlgo's data is not beside its code,** set `OPENALGO_STATE` to the
+  directory holding `db/`, `strategies/` and `paper_data/`.
+
 ### Python Strategies: a strategy can no longer be given a Sandbox account of its own (fork)
 
 - **Now refused:** a request to open a strategy's own Sandbox account

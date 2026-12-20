@@ -414,6 +414,54 @@ Pause a trading Run. Its strategies stop, and what its accounts hold stays until
 
 ---
 
+### `runs_status`
+
+Every Run's state, each strategy's own health report and its last session. A report that is out of date reads as `unknown`, never as fine. Whether a Run is set up correctly is not included.
+
+**Prompt:** *"How did my Runs do today, and is any of them reporting a warning?"*
+
+---
+
+### `run_ledger`
+
+A Run's latest ledger rows, one per session: status, gross, net and cost in basis points, and the symbol. At most 200.
+
+**Prompt:** *"Show the last 10 sessions of res1"*
+
+---
+
+### `run_audit`
+
+A Run's audit events of one day, all or only some types. At most the first 200, saying so when there were more.
+
+**Prompt:** *"Was the entry late in res1 on 18 December? Check the audit events."*
+
+---
+
+### `run_events`
+
+What OpenAlgo did with the Runs' strategies at each open: the day opened, a strategy not let in, a new release taken.
+
+**Prompt:** *"Was any strategy not let in this week?"*
+
+---
+
+### `deploy_status`
+
+The release that is live and the one asked for, as the deploy pipeline last wrote them down, and when it wrote them.
+
+**Prompt:** *"Which release is live?"*
+
+---
+
+### `snapshot_status`
+
+The D2 closes snapshot file (size, when it was written, how many names have no close), and which closes each D2 Run used today.
+
+**Prompt:** *"Did the D2 Runs use the snapshot closes today?"*
+
+---
+
 ## Market Calendar
 
 ### `get_holidays`

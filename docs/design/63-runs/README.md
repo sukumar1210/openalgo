@@ -485,6 +485,37 @@ restart of OpenAlgo starts them afresh.
 for one for MCP, and under the write rate limit. A client connected before this
 has neither scope until it is connected again.
 
+### What the Runs did, over MCP
+
+Six more tools read the files a Run leaves on the server. Code:
+`mcp/run_state.py`, ported from algo-trading's `ops_mcp`. All are read only,
+need `read:runs`, and stay in `OPENALGO_MCP_READ_ONLY=1`.
+
+| MCP tool | Read from |
+| --- | --- |
+| `runs_status` | `strategy_runs`; each strategy's `runs_status/` and newest `paper_audit/` file |
+| `run_ledger` | `paper_ledger_<run>.jsonl` |
+| `run_audit` | `paper_audit/<day>-*.jsonl` |
+| `run_events` | `strategy_run_events`: `day_opened`, `member_not_let_in`, `release_adopted` |
+| `deploy_status` | `paper_data/deploy_status.json`, which algo-trading's deploy pipeline writes |
+| `snapshot_status` | `paper_data/d2_closes_1514.csv`, and each D2 Run's `UNIVERSE_READY` event of today |
+
+- **Whose file it is.** A Run's strategies are the `run_member` entries in
+  `strategy_configs.json` with its id, and each keeps its records in
+  `strategies/state/<entry id>/`. A stopped Run has no entries, so its records
+  are unavailable: a ledger of the same name in `paper_data/` is from before
+  Runs. So are those of a Run with several strategies, which has no one ledger.
+- **Unavailable is never empty.** A source that cannot be read is an error
+  naming the file and the first directory missing, which in the container is the
+  mount it does not have. In `runs_status` and `snapshot_status` only the part
+  that lacks it says so.
+- **Not included:** whether a Run is set up correctly, which algo-trading's
+  `make runs` and `make run-setup` check, and whether the deploy window is open.
+- The stdio server is a process of its own and loads nothing of the app's:
+  importing `utils/logging.py` there would rewrite the running app's
+  `log/errors.jsonl`. So `run_state.py` reads a status file itself, to the
+  contract above.
+
 ## Not yet
 
 - Members trade NSE and BSE equity intraday only.
