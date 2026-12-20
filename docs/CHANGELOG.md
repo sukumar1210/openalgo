@@ -8,6 +8,21 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Runs: Health shows what each strategy reports (fork)
+
+- **Fixed: Health said Unknown, or an old date, while the strategies were
+  reporting.** A strategy in a Run writes its status in its own folder, and the
+  pages read only the older shared one. They now read the strategy's own first.
+  The shared one is used only when there is no report of its own, and the Run
+  page says so.
+- **Fixed: a strategy that does not set its own ledger name showed no Health**
+  and was left out of its Run's. Its report is now read too, and a strategy that
+  has reported nothing says Unknown.
+- **A stopped Run keeps showing what its strategies last reported.**
+- **New: the Runs list says what is wrong, not only Warning.** The Health column
+  shows the strategy's own words, such as "Warning since 09:16: the entry was
+  late". In a Run of several strategies it names the ones in the worst state.
+
 ### MCP: an assistant can no longer switch between Analyze and Live (fork)
 
 - **Now refused:** the MCP tool `analyzer_toggle` changes nothing, over stdio

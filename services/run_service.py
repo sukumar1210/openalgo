@@ -1689,13 +1689,19 @@ def _member_states(run, version) -> dict[str, dict]:
             )
         else:
             state, message = "waiting", f"Starts at {settings['schedule']['start']}."
-        ledger = _ledger(settings)
+        launcher = bool(settings.get("launcher"))
+        # Not the entry's id: stopping the Run takes its entries off the host, and
+        # what its strategies last reported stays where they wrote it.
+        state_dir = host.SOURCE_STATE_DIR / _member_host_id(run, member)
         out[member.seat] = {
             "state": state,
             "state_message": message,
-            "launcher": bool(settings.get("launcher")),
+            "launcher": launcher,
             "env": settings.get("env") or {},
-            "runtime_status": run_status.read(ledger, now) if ledger else None,
+            # A plain script reports no health: None, not unknown.
+            "runtime_status": run_status.read_strategy(_ledger(settings), now, state_dir)
+            if launcher
+            else None,
         }
     return out
 

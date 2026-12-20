@@ -363,13 +363,28 @@ default: anything the reader cannot vouch for reads as unknown, with the
 reason. Nothing reads processes, because a process that is running is not a
 session that is healthy.
 
-**The file.** `paper_data/runs_status/<ALGO_PAPER_RUN>.json`, written whole and
-put in place with `os.replace`: as the session's stage changes (refreshed while
-it holds a position and while it waits for a mark), and once more when the
-session ends. A killed writer leaves a `.tmp` file beside it, never a cut-off
-status file, so a malformed file is a fault worth a warning. In the container
-the directory is `/app/paper_data/runs_status`; a development checkout has no
-such directory, and every runtime reads as unknown.
+**The file.** `runs_status/<ALGO_PAPER_RUN>.json`, written whole and put in
+place with `os.replace`: as the session's stage changes (refreshed while it
+holds a position and while it waits for a mark), and once more when the session
+ends. A killed writer leaves a `.tmp` file beside it, never a cut-off status
+file, so a malformed file is a fault worth a warning.
+
+**Where it is.** A strategy in a Run writes it in its own state directory,
+`strategies/state/<host id>/`, as it does its ledger. `run_status.read_strategy`
+reads there first. A strategy with no `ALGO_PAPER_RUN` of its own keeps its
+script's name, which OpenAlgo does not know: the newest file in its directory is
+its report, and the last by name of two written at once. Only when there is no
+file of its own is the older shared directory read, `paper_data/runs_status`
+(`/app/paper_data/runs_status` in the container), and the Run page then says so. `source` in the answer is `own`, `shared`, or
+null with no report at all. A directory of its own that cannot be read, or a
+file in it that cannot be vouched for, reads as unknown and never sends the
+reader to the shared one, whose file may be months old. Stopping a Run leaves
+the directory, so a stopped Run shows what its strategies last reported.
+
+**Limit.** A strategy keeps its directory when an edit of the Run gives its seat
+another script. Unless the new script has an `ALGO_PAPER_RUN` the earlier one
+did not, the earlier one's last report is shown as its own until it first
+reports, or until that report expires: normally 09:17 on the next trading day.
 
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |

@@ -19,7 +19,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from services import run_status  # noqa: E402
-from services.run_status import Reason, State  # noqa: E402
+from services.run_status import Reason, Source, State  # noqa: E402
 
 IST = ZoneInfo("Asia/Kolkata")
 #: Tuesday 8 Dec 2026, 10:16 IST.
@@ -321,12 +321,15 @@ def test_a_name_outside_the_pattern_is_refused_before_any_path_is_built(
 def test_each_fault_is_warned_about_once(status_dir, monkeypatch):
     warnings = []
     monkeypatch.setattr(run_status.logger, "warning", lambda *a: warnings.append(a))
-    monkeypatch.setattr(run_status, "_WARNED", run_status.LockedTTLCache(maxsize=8, ttl=60))
+    monkeypatch.setattr(run_status, "_warned_at", {})
     _write(status_dir, _live(schema=2))
     for _ in range(3):
         run_status.read("res1", NOW)
     run_status.read("absent_one", NOW)  # a missing file is expected, not a fault
     assert len(warnings) == 1 and warnings[0][2] is Reason.WRONG_SCHEMA
+    monkeypatch.setattr(run_status, "WARN_AGAIN_SECONDS", 0)
+    run_status.read("res1", NOW)
+    assert len(warnings) == 2, "and again after a while"
 
 
 # --------------------------------------------------------------------------- #
@@ -379,3 +382,76 @@ def test_now_without_an_offset_is_a_caller_error(status_dir):
 )
 def test_worst(states, expected):
     assert run_status.worst(states) == expected
+
+
+# --------------------------------------------------------------------------- #
+# A strategy in a Run: its own directory, then the shared one
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture()
+def state_dir(status_dir, tmp_path_factory):
+    """A strategy's own state directory, with an old healthy report of its name in the shared one."""
+    _write(status_dir, _live(message="An older report."))
+    own = tmp_path_factory.mktemp("mbr_1")
+    (own / "runs_status").mkdir()
+    return own
+
+
+def test_a_strategys_own_report_comes_before_the_shared_one(state_dir):
+    _write(state_dir / "runs_status", _live(health="warning", message="The entry was late."))
+    for name in ("res1", None):  # None: a launcher that keeps its script's own ledger name
+        answer = run_status.read_strategy(name, NOW, state_dir)
+        assert (answer["state"], answer["source"]) == (State.WARNING, Source.OWN)
+        assert answer["message"].endswith("The entry was late.")
+
+
+@pytest.mark.parametrize("own", ["{cut", _live(valid_until="soon"), _live(run="res2")])
+def test_an_own_report_that_cannot_be_vouched_for_is_unknown_not_the_shared_ones(state_dir, own):
+    _write(state_dir / "runs_status", own)
+    answer = run_status.read_strategy("res1", NOW, state_dir)
+    assert (answer["state"], answer["source"]) == (State.UNKNOWN, Source.OWN)
+
+
+def test_the_shared_report_is_used_only_without_one_of_its_own_and_is_named(state_dir):
+    for where in (state_dir, state_dir / "nowhere"):
+        answer = run_status.read_strategy("res1", NOW, where)
+        assert (answer["state"], answer["source"]) == (State.HEALTHY, Source.SHARED)
+
+
+def test_an_own_directory_that_cannot_be_listed_is_unknown_and_not_one_without_reports(state_dir):
+    directory = state_dir / "runs_status"
+    _write(directory, _live())
+    if os.geteuid() != 0:  # root reads it all the same
+        directory.chmod(0)
+        unreadable = [run_status.read_strategy(name, NOW, state_dir) for name in ("res1", None)]
+        directory.chmod(0o700)
+        assert {(a["reason"], a["source"]) for a in unreadable} == {(Reason.UNREADABLE, Source.OWN)}
+    directory.rename(state_dir / "moved")
+    directory.write_text("a file where the directory should be")
+    for name in ("res1", None):
+        answer = run_status.read_strategy(name, NOW, state_dir)
+        assert (answer["reason"], answer["source"]) == (Reason.UNREADABLE, Source.OWN)
+        assert answer["message"] == "Unknown: the status file could not be read"
+
+
+def test_the_newest_report_is_found_past_a_link_to_nothing_and_the_same_way_every_time(state_dir):
+    directory = state_dir / "runs_status"
+    names = ["b", "c", "a"]
+    for name in names:
+        _write(directory, _live(run=name), name)
+        os.utime(directory / f"{name}.json", (1, 1))
+    (directory / "z.json").symlink_to(directory / "gone.json")
+    assert run_status.newest_name(state_dir) == "c", "of several written at once, the last by name"
+    os.utime(directory / "a.json", (2, 2))
+    assert run_status.newest_name(state_dir) == "a"
+    # The newest is still held to its own name: one copied in from another strategy is not its.
+    _write(directory, _live(run="c"), "a")
+    assert run_status.read_strategy(None, NOW, state_dir)["reason"] is Reason.RUN_MISMATCH
+
+
+def test_no_report_anywhere_is_unknown(state_dir):
+    for name in ("res9", None):
+        answer = run_status.read_strategy(name, NOW, state_dir)
+        assert (answer["state"], answer["reason"]) == (State.UNKNOWN, Reason.ABSENT)
+        assert answer["source"] is None
