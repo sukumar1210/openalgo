@@ -39,7 +39,7 @@ Supported scopes are:
 | `read:market` | Quotes, depth, history, instruments and research data |
 | `read:account` | Orders, trades, positions, holdings, funds |
 | `write:orders` | Place, modify, cancel, and close trading actions |
-| `read:runs` | Runs and whether they are trading |
+| `read:runs` | Runs, whether they are trading, their health, ledgers with profit and loss, audit trails, and the release deployed |
 | `write:runs` | Start and pause Runs in the Sandbox |
 
 The write scopes are advertised only when `MCP_OAUTH_WRITE_SCOPE_ENABLED=True`. Consent can require a fresh TOTP verification. Dynamic clients can require admin approval through `MCP_OAUTH_REQUIRE_APPROVAL`.

@@ -120,6 +120,12 @@ TOOL_SCOPES: dict[str, str] = {
     # ---- Runs: state, start and pause. Stop and the Kill switch are not offered. ----
     "runs_list": SCOPE_READ_RUNS,
     "run_get": SCOPE_READ_RUNS,
+    "runs_status": SCOPE_READ_RUNS,
+    "run_ledger": SCOPE_READ_RUNS,
+    "run_audit": SCOPE_READ_RUNS,
+    "run_events": SCOPE_READ_RUNS,
+    "deploy_status": SCOPE_READ_RUNS,
+    "snapshot_status": SCOPE_READ_RUNS,
     "run_start": SCOPE_WRITE_RUNS,
     "run_pause": SCOPE_WRITE_RUNS,
     # ---- Info / introspection — readable by anyone with any scope ----

@@ -558,7 +558,7 @@ _CONSENT_TEMPLATE = """\
       {% for s in scopes %}
       <li>
         <div class="scope-name">{{ s }}</div>
-        <div class="scope-desc">{% if s == 'read:market' %}Read live and historical market data — quotes, depth, history.{% elif s == 'read:account' %}Read your portfolio — orders, holdings, positions, funds.{% elif s == 'write:orders' %}Place, modify and cancel real orders on your behalf.{% elif s == 'read:runs' %}Read your Runs: their names and whether they are trading.{% elif s == 'write:runs' %}Start and pause your Runs in the Sandbox.{% else %}{{ s }}{% endif %}</div>
+        <div class="scope-desc">{% if s == 'read:market' %}Read live and historical market data — quotes, depth, history.{% elif s == 'read:account' %}Read your portfolio — orders, holdings, positions, funds.{% elif s == 'write:orders' %}Place, modify and cancel real orders on your behalf.{% elif s == 'read:runs' %}Read your Runs: their names, whether they are trading, their health, their ledgers with profit and loss, and their audit trails. Also which release is deployed here.{% elif s == 'write:runs' %}Start and pause your Runs in the Sandbox.{% else %}{{ s }}{% endif %}</div>
       </li>
       {% endfor %}
     </ul>

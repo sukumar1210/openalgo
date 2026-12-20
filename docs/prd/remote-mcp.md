@@ -44,7 +44,7 @@ Authorization-code grants require a registered redirect URI and PKCE verificatio
 | `read:market` | Market data and research tools |
 | `read:account` | Orders, trades, positions, holdings, and funds reads |
 | `write:orders` | Place, modify, cancel, and close actions |
-| `read:runs` | Runs and whether they are trading |
+| `read:runs` | Runs, whether they are trading, their health, ledgers with profit and loss, audit trails, and the release deployed |
 | `write:runs` | Start and pause Runs in the Sandbox |
 
 The dispatcher must reject a tool call when the token lacks the tool's registered scope. The write scopes are controlled by `MCP_OAUTH_WRITE_SCOPE_ENABLED`; client approval is controlled by `MCP_OAUTH_REQUIRE_APPROVAL`.

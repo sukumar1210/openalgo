@@ -529,7 +529,7 @@ def test_read_only_mode_drops_every_write_tool():
     dropped = ("place_order", "cancel_all_orders", "analyzer_toggle", "send_telegram_alert")
     for name in (*dropped, "run_start", "run_pause"):
         assert name not in out["registered"], f"{name} survived read-only mode"
-    for name in ("get_quote", "get_order_book", "runs_list", "run_get"):
+    for name in ("get_quote", "get_order_book", "runs_list", "run_get", "runs_status", "run_ledger"):
         assert name in out["registered"], f"{name} was dropped by read-only mode"
 
 
