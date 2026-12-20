@@ -433,7 +433,8 @@ def create_app():
         # restart (security review finding L-3).
         if os.getenv("MCP_OAUTH_WRITE_SCOPE_ENABLED", "True").lower() == "true":
             logger.warning(
-                "[MCP] write:orders scope is ENABLED — MCP clients can place real orders."
+                "[MCP] write scopes are ENABLED — MCP clients can place real orders "
+                "and start or pause Runs."
             )
         if os.getenv("MCP_OAUTH_REQUIRE_APPROVAL", "False").lower() != "true":
             logger.warning(

@@ -73,6 +73,14 @@ class RunError(ValueError):
     """A Run request refused, said so a trader can fix it."""
 
 
+class RunNotFound(RunError):
+    """This owner has no Run with that id."""
+
+
+class RunUnchanged(RunError):
+    """An action that would change nothing: the Run is already where it leads."""
+
+
 #: How a Run's members trade. copy: each configuration runs once as a source
 #: and its fills are copied into the members' accounts, scaled. direct: each
 #: member runs as a host entry of its own and trades the Run's account itself,
@@ -152,7 +160,7 @@ def _event(run_id: int, kind: str, **detail) -> None:
 def _run(run_id: int, owner: str) -> rdb.StrategyRun:
     run = _session().get(rdb.StrategyRun, run_id)
     if run is None or run.owner != owner:
-        raise RunError("That Run does not exist.")
+        raise RunNotFound("That Run does not exist.")
     return run
 
 
@@ -1258,6 +1266,47 @@ def pause(run_id: int, owner: str) -> dict:
     _event(run.id, "paused")
     session.commit()
     return get(run.id, owner)
+
+
+def start_once(run_id: int, owner: str) -> dict:
+    """``start``, refused when the Run is already trading.
+
+    For a caller with no page in front of it: ``start`` answers the same whether
+    it started the Run or found it trading. Decided under the Run's lock, so of
+    two callers at once one starts it and the other is told.
+    """
+    run = _run(run_id, owner)
+    with _member_locks.hold(run.id):
+        _session().refresh(run)
+        if run.status == "active":
+            raise RunUnchanged(f"{run.name} is already trading, so nothing was changed.")
+        return start(run_id, owner)
+
+
+def pause_once(run_id: int, owner: str) -> dict:
+    """``pause``, refused when the Run is not trading.
+
+    Except a paused Run with a strategy that did not stop: pausing it again is how
+    that strategy is asked again.
+    """
+    run = _run(run_id, owner)
+    with _member_locks.hold(run.id):
+        _session().refresh(run)
+        asks_again = run.status == "paused" and _member_still_running(run)
+        if run.status != "active" and not asks_again:
+            raise RunUnchanged(
+                f"{run.name} is not trading (it is {run.status}), so nothing was changed."
+            )
+        return pause(run_id, owner)
+
+
+def _member_still_running(run) -> bool:
+    import blueprints.python_strategy as host
+
+    return any(
+        host._strategy_may_still_be_running(host_id)
+        for host_id, _config in host.run_member_entries(run.id)
+    )
 
 
 def kill(run_id: int, owner: str) -> dict:

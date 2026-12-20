@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import collections
 import contextvars
+import functools
 import hashlib
 import json
 import os
@@ -913,6 +914,18 @@ def _dispatch_tool_call(
         _release_tool_call()
 
 
+def _client_name(client_id: str) -> str:
+    """The name a client registered with, or "" when it cannot be read."""
+    from database.oauth_db import get_client
+
+    try:
+        client = get_client(client_id)
+    except Exception:
+        logger.exception("[MCP HTTP] the client's name could not be read")
+        return ""
+    return client.client_name if client else ""
+
+
 def _run_tool_call(
     *,
     rpc_id: Any,
@@ -924,12 +937,12 @@ def _run_tool_call(
     jti: str | None,
 ):
     """Check the quota, run one tool and audit it. Holds a tool-call slot."""
-    from utils.mcp_tool_registry import SCOPE_WRITE_ORDERS
+    from utils.mcp_tool_registry import SCOPE_WRITE_RUNS, WRITE_SCOPES, _load_mcpserver_module
 
     # Per-token-per-scope rate limit (security review finding C-2).
     # The dispatcher-level @limiter.limit on mcp_dispatch caps the
-    # gross rate per JTI; this adds a tighter cap specifically on
-    # write:orders so a stolen write token can't spam orders inside
+    # gross rate per JTI; this adds a tighter cap specifically on the
+    # write scopes so a stolen write token can't spam orders inside
     # its 15-minute TTL window. Values configurable via
     # MCP_RATE_LIMIT_READ / MCP_RATE_LIMIT_WRITE.
     if not _within_scope_quota(jti=jti, scope=needed):
@@ -939,19 +952,26 @@ def _run_tool_call(
             "rate_limited",
             data={
                 "scope": needed,
-                "limit": _RATE_LIMIT_WRITE if needed == SCOPE_WRITE_ORDERS else _RATE_LIMIT_READ,
+                "limit": _RATE_LIMIT_WRITE if needed in WRITE_SCOPES else _RATE_LIMIT_READ,
             },
         )
 
     # Pre-write notification — fires BEFORE the broker call so the
     # admin sees the impending write even if the call later succeeds.
-    if needed == SCOPE_WRITE_ORDERS:
+    if needed in WRITE_SCOPES:
         _notify_pre_write(
             tool_name=tool_name,
             arguments=arguments,
             client_id=client_id,
             jti=jti,
         )
+
+    # A Run change names its caller to the operator. The call runs in a context of
+    # its own, so the name ends with it.
+    if needed == SCOPE_WRITE_RUNS:
+        context = contextvars.copy_context()
+        context.run(_load_mcpserver_module().HTTP_CLIENT_NAME.set, _client_name(client_id))
+        fn = functools.partial(context.run, fn)
 
     started = time.perf_counter()
     outcome = "success"

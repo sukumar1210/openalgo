@@ -414,6 +414,56 @@ such directory, and every runtime reads as unknown.
 - A Run's row shows the worst of its members' states: fault, then warning,
   then unknown, then healthy (`worst`).
 
+## Over the API and MCP
+
+An assistant, or any program holding the API key, can read Runs, start one and
+pause one. Code: `restx_api/runs.py`, the `runs` toolset in `mcp/mcpserver.py`
+and `services/notifier.py`.
+
+| `POST /api/v1/runs` | MCP tool | Scope over HTTP | Answer |
+| --- | --- | --- | --- |
+| `/` | `runs_list` | `read:runs` | `id`, `name` and `state` of every Run |
+| `/state` with `run_id` | `run_get` | `read:runs` | also `execution`, and each strategy's label, state and message |
+| `/start` with `run_id` | `run_start` | `write:runs` | the state after it, and `notification` |
+| `/pause` with `run_id` | `run_pause` | `write:runs` | also `did_not_stop` |
+
+The key goes in the body as `apikey`. An answer never carries an account's key
+or a strategy's settings.
+
+**Stop, the Kill switch, create, edit and delete are not offered.** Stop ends a
+Run for good and the Kill switch closes what it holds, so they stay on the Runs
+page with a person in front of them. If either is ever added here, it must
+first be confirmed explicitly by the operator, naming the Run, for that one
+call. Start and Pause undo each other and need no such step.
+
+| Refusal | `error_type` | Status |
+| --- | --- | --- |
+| No Run with that id | `not_found` | 404 |
+| Starting a Run already trading, or pausing one that is not | `unchanged` | 409 |
+| A Run's own rule, such as starting a stopped Run | `refused` | 400 |
+| The state could not be read, or the change did not finish | `unavailable` | 503 |
+
+`unavailable` is never an empty list or a Run shown as stopped. After a start
+or pause it means part of the change may have been made, so read the Run before
+trying again. A paused Run with a strategy that did not stop can be paused
+again: that asks the strategy again.
+
+**The operator is told of every start and pause**, by the endpoint and so
+whoever called it: the action, the Run, who asked and through what, the result
+and the time. An MCP client is named as it named itself (`over MCP client
+ChatGPT`); a program calling the endpoint can name itself with `source`, and is
+`API` if it does not. The API key has no label to show. `services/notifier.py` is the one door. `notify(text)` knows no
+channel; a channel is a class with `send` and a line in `NOTIFIERS`. WhatsApp,
+through the paired device, is the only one, and there is no fallback. A message
+that did not go out leaves the change in place and comes back as
+`notification.sent` false with the reason, and a `warning`. A change that failed
+sends nothing.
+
+**Scopes.** `write:runs` is granted like `write:orders`: only while
+`MCP_OAUTH_WRITE_SCOPE_ENABLED` is on, with a fresh 2FA code when the admin asks
+for one for MCP, and under the write rate limit. A client connected before this
+has neither scope until it is connected again.
+
 ## Not yet
 
 - Members trade NSE and BSE equity intraday only.

@@ -378,6 +378,42 @@ Disabled by the operator. It changes nothing and answers that the mode can only 
 
 ---
 
+## Runs
+
+Strategies trading together in the Sandbox with their own capital. Stopping a Run for good and the Kill switch are deliberately not offered: use the Runs page.
+
+### `runs_list`
+
+Every Run: id, name and state (`draft`, `active`, `paused` or `stopped`). An `unavailable` error means the state is not known, never that there are no Runs.
+
+**Prompt:** *"Which of my Runs are trading?"*
+
+---
+
+### `run_get`
+
+One Run's state, and each of its strategies': running, waiting for its start time, stopped, in error, or not let in today and why.
+
+**Prompt:** *"Is every strategy in my Morning Run up?"*
+
+---
+
+### `run_start`
+
+Start a Run, or resume a paused one. You get a WhatsApp message, and the answer says whether it went out. A Run already trading is refused as `unchanged`.
+
+**Prompt:** *"Start the Morning Run"*
+
+---
+
+### `run_pause`
+
+Pause a trading Run. Its strategies stop, and what its accounts hold stays until the square-off. You get a WhatsApp message. A strategy that did not stop is named: pause the Run again to ask it again.
+
+**Prompt:** *"Pause the Morning Run"*
+
+---
+
 ## Market Calendar
 
 ### `get_holidays`
