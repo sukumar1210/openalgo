@@ -374,11 +374,91 @@ Am I in simulated (analyzer) or live mode?
 
 ### `analyzer_toggle`
 
-Flip between simulated and live trading. Analyzer mode returns `SB-xxx` pseudo-orderids without touching the broker — perfect for testing strategies end-to-end.
+Disabled by the operator. It changes nothing and answers that the mode can only be changed in the OpenAlgo UI, with the Live/Analyze switch at the top of every page. Analyzer mode returns `SB-xxx` pseudo-orderids without touching the broker, so switch to it yourself before asking the assistant to test a strategy.
 
-**Prompts:**
-- *"Switch to analyzer mode before I test this strategy"*
-- *"Turn off analyzer — I want to go live"*
+---
+
+## Runs
+
+Strategies trading together in the Sandbox with their own capital. Stopping a Run for good and the Kill switch are deliberately not offered: use the Runs page.
+
+### `runs_list`
+
+Every Run: id, name and state (`draft`, `active`, `paused` or `stopped`). An `unavailable` error means the state is not known, never that there are no Runs.
+
+**Prompt:** *"Which of my Runs are trading?"*
+
+---
+
+### `run_get`
+
+One Run's state, and each of its strategies': running, waiting for its start time, stopped, in error, or not let in today and why.
+
+**Prompt:** *"Is every strategy in my Morning Run up?"*
+
+---
+
+### `run_start`
+
+Start a Run, or resume a paused one. You get a WhatsApp message, and the answer says whether it went out. A Run already trading is refused as `unchanged`, and one started too often as `rate_limited`.
+
+**Prompt:** *"Start the Morning Run"*
+
+---
+
+### `run_pause`
+
+Pause a trading Run. Its strategies stop, and what its accounts hold stays until the square-off. You get a WhatsApp message. A strategy that did not stop is named: pause the Run again to ask it again. You are not messaged again if the answer is the same.
+
+**Prompt:** *"Pause the Morning Run"*
+
+---
+
+### `runs_status`
+
+Every Run's state, each strategy's own health report and its last session. A report that is out of date reads as `unknown`, never as fine. Whether a Run is set up correctly is not included.
+
+**Prompt:** *"How did my Runs do today, and is any of them reporting a warning?"*
+
+---
+
+### `run_ledger`
+
+A Run's latest ledger rows, one per session: status, gross, net and cost in basis points, and the symbol. At most 200.
+
+**Prompt:** *"Show the last 10 sessions of res1"*
+
+---
+
+### `run_audit`
+
+A Run's audit events of one day, all or only some types. At most the first 200, saying so when there were more.
+
+**Prompt:** *"Was the entry late in res1 on 18 December? Check the audit events."*
+
+---
+
+### `run_events`
+
+What OpenAlgo did with the Runs' strategies at each open: the day opened, a strategy not let in, a new release taken.
+
+**Prompt:** *"Was any strategy not let in this week?"*
+
+---
+
+### `deploy_status`
+
+The release that is live and the one asked for, as the deploy pipeline last wrote them down, and when it wrote them.
+
+**Prompt:** *"Which release is live?"*
+
+---
+
+### `snapshot_status`
+
+The D2 closes snapshot file (size, when it was written, how many names have no close), and which closes each D2 Run used today.
+
+**Prompt:** *"Did the D2 Runs use the snapshot closes today?"*
 
 ---
 
@@ -494,7 +574,7 @@ Real strength shows when the assistant chains tools on its own. Example prompts:
 
 > *"Set up a NIFTY iron condor for next week's expiry. Find the expiry, pull the option chain, use OTM5 strikes on both sides, calculate the margin required, and — only if margin is under ₹1L — place it in analyzer mode using 1 lot per leg."*
 
-The assistant will chain: `get_expiry_dates` → `get_option_chain` → `get_option_symbol` (for lot size) → `calculate_margin` → `analyzer_status` / `analyzer_toggle` → `place_options_multi_order`.
+The assistant will chain: `get_expiry_dates` → `get_option_chain` → `get_option_symbol` (for lot size) → `calculate_margin` → `analyzer_status` → `place_options_multi_order`.
 
 **2. Pre-market checklist:**
 
@@ -531,7 +611,7 @@ Chains: `cancel_all_orders` → `close_all_positions` → `get_trade_book` → `
 
 ## Safety Tips
 
-- Start in **analyzer mode** (`analyzer_toggle True`) while you get comfortable — orders look real but never leave OpenAlgo.
+- Start in **analyzer mode** (switch to it in the OpenAlgo UI; the assistant cannot) while you get comfortable — orders look real but never leave OpenAlgo.
 - Use phrases like *"only if margin is under X"* or *"ask me to confirm before placing"* — the assistant will pause for your OK.
 - Use a unique `strategy` name per use-case (e.g., *"use strategy 'nifty scalper'"*) so MCP-driven activity is cleanly separable from manual orders in logs.
 - For live trading, set up the OpenAlgo Telegram bot and ask the assistant to *"send a Telegram alert after every order fill"* — you get a realtime feed without staring at the screen.

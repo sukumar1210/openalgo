@@ -73,6 +73,14 @@ class RunError(ValueError):
     """A Run request refused, said so a trader can fix it."""
 
 
+class RunNotFound(RunError):
+    """This owner has no Run with that id."""
+
+
+class RunUnchanged(RunError):
+    """An action that would change nothing: the Run is already where it leads."""
+
+
 #: How a Run's members trade. copy: each configuration runs once as a source
 #: and its fills are copied into the members' accounts, scaled. direct: each
 #: member runs as a host entry of its own and trades the Run's account itself,
@@ -152,7 +160,7 @@ def _event(run_id: int, kind: str, **detail) -> None:
 def _run(run_id: int, owner: str) -> rdb.StrategyRun:
     run = _session().get(rdb.StrategyRun, run_id)
     if run is None or run.owner != owner:
-        raise RunError("That Run does not exist.")
+        raise RunNotFound("That Run does not exist.")
     return run
 
 
@@ -1006,14 +1014,21 @@ def _stop_members(run) -> tuple[list[str], list[str]]:
     entries = host.run_member_entries(run.id)
     for host_id, _config in entries:
         host.clear_run_day(host_id)
-    stopped, alive = [], []
-    for host_id, config in entries:
-        ok, _message = host.stop_strategy_process(host_id)
-        if not ok and host._strategy_may_still_be_running(host_id):
-            alive.append(config.get("name") or host_id)
-        else:
-            stopped.append(host_id)
-    return stopped, alive
+    failed = [entry for entry in entries if not host.stop_strategy_process(entry[0])[0]]
+    alive = _still_running(failed)
+    stopped = [host_id for host_id, _config in entries if host_id not in alive]
+    return stopped, list(alive.values())
+
+
+def _still_running(entries) -> dict[str, str]:
+    """Of these member entries, the ones the host still sees as alive: host id to name."""
+    import blueprints.python_strategy as host
+
+    return {
+        host_id: config.get("name") or host_id
+        for host_id, config in entries
+        if host._strategy_may_still_be_running(host_id)
+    }
 
 
 def _hold(run, action: str) -> tuple[list[str], list[str]]:
@@ -1258,6 +1273,64 @@ def pause(run_id: int, owner: str) -> dict:
     _event(run.id, "paused")
     session.commit()
     return get(run.id, owner)
+
+
+def start_once(run_id: int, owner: str) -> dict:
+    """``start``, refused when the Run is already trading.
+
+    For a caller with no page in front of it: ``start`` answers the same whether
+    it started the Run or found it trading. Decided under the Run's lock, so of
+    two callers at once one starts it and the other is told.
+    """
+    run = _run(run_id, owner)
+    with _member_locks.hold(run.id):
+        _session().refresh(run)
+        if run.status == "active":
+            raise RunUnchanged(f"{run.name} is already trading, so nothing was changed.")
+        return start(run_id, owner)
+
+
+def pause_once(run_id: int, owner: str) -> dict:
+    """``pause``, refused when the Run is not trading.
+
+    Except a paused Run with a strategy that did not stop: pausing it again is how
+    that strategy is asked again.
+    """
+    import blueprints.python_strategy as host
+
+    run = _run(run_id, owner)
+    with _member_locks.hold(run.id):
+        _session().refresh(run)
+        asks_again = run.status == "paused" and _still_running(host.run_member_entries(run.id))
+        if run.status != "active" and not asks_again:
+            raise RunUnchanged(
+                f"{run.name} is not trading (it is {run.status}), so nothing was changed."
+            )
+        return pause(run_id, owner)
+
+
+def names_and_states(owner: str) -> list[dict]:
+    """Every Run's id, name and state, newest first, and nothing worked out about it."""
+    runs = _session().query(rdb.StrategyRun).filter_by(owner=owner)
+    return [
+        {"id": run.id, "name": run.name, "state": run.status}
+        for run in runs.order_by(rdb.StrategyRun.created_at.desc())
+    ]
+
+
+def name_and_state(run_id: int, owner: str) -> dict:
+    run = _run(run_id, owner)
+    return {"name": run.name, "state": run.status}
+
+
+def state_after_failure(run_id: int, owner: str) -> str:
+    """The state a start or pause that raised left behind, or "unknown"."""
+    try:
+        _session().rollback()  # read again, not from what the failed call held
+        return name_and_state(run_id, owner)["state"]
+    except Exception:
+        logger.exception("Run %s: its state could not be read after a failure", run_id)
+        return "unknown"
 
 
 def kill(run_id: int, owner: str) -> dict:
@@ -1616,13 +1689,19 @@ def _member_states(run, version) -> dict[str, dict]:
             )
         else:
             state, message = "waiting", f"Starts at {settings['schedule']['start']}."
-        ledger = _ledger(settings)
+        launcher = bool(settings.get("launcher"))
+        # Not the entry's id: stopping the Run takes its entries off the host, and
+        # what its strategies last reported stays where they wrote it.
+        state_dir = host.SOURCE_STATE_DIR / _member_host_id(run, member)
         out[member.seat] = {
             "state": state,
             "state_message": message,
-            "launcher": bool(settings.get("launcher")),
+            "launcher": launcher,
             "env": settings.get("env") or {},
-            "runtime_status": run_status.read(ledger, now) if ledger else None,
+            # A plain script reports no health: None, not unknown.
+            "runtime_status": run_status.read_strategy(_ledger(settings), now, state_dir)
+            if launcher
+            else None,
         }
     return out
 

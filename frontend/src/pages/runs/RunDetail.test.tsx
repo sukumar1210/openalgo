@@ -147,6 +147,7 @@ const directRun = (): Run => {
       reason: 'reported',
       message: 'Healthy: Holding SBIN 10 MIS.',
       as_of: '2026-10-15T10:15:02+05:30',
+      source: 'shared',
     },
   }
   return {
@@ -222,6 +223,7 @@ describe('RunDetail, direct', { timeout: 15_000 }, () => {
     expect(within(row).getByText('Starts at 09:20.')).toBeInTheDocument()
     expect(within(row).getByText(/09:20 to 15:20/)).toBeInTheDocument()
     expect(within(row).getByText('Healthy: Holding SBIN 10 MIS.')).toBeInTheDocument()
+    expect(within(row).getByText(/From the older shared status folder/)).toBeInTheDocument()
     expect(screen.queryByText('Copies today')).not.toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: 'Backtests' })).not.toBeInTheDocument()
     expect(within(table).queryByRole('columnheader', { name: 'Limit' })).not.toBeInTheDocument()

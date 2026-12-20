@@ -99,6 +99,17 @@ The current v1 surface contains **66 method/path pairs**. A resource with both G
 
 There is no public `/api/v1/checkholiday` endpoint. Use `/market/timings` for a date; its response identifies holiday/closed sessions through the returned market schedule.
 
+### Runs
+
+Strategies trading together in the Sandbox with their own capital: read their state, start one, pause one. Nothing here can stop a Run for good, use its Kill switch, or create, edit or delete one. See [Runs over the API and MCP](../design/63-runs/README.md#over-the-api-and-mcp).
+
+| Method | Path | Answer |
+|---|---|---|
+| POST | `/runs` | Every Run's id, name and state |
+| POST | `/runs/state` | One Run's state and its strategies' |
+| POST | `/runs/start` | Start a Run |
+| POST | `/runs/pause` | Pause a Run |
+
 ### Strategy Module
 
 Multi-leg options strategies with end-to-end risk management, plus a signal-driven mode for TradingView alerts. Lifecycle and reads only: nothing here can create a strategy, edit its configuration, enable live trading, rotate a webhook token, or delete anything. See the [strategy module API](./strategy-services/README.md) for the shared conventions and vocabularies.
