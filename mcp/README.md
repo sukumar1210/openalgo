@@ -126,8 +126,8 @@ envelope on.
 
 | Variable | Default | Description |
 |---|---|---|
-| `OPENALGO_MCP_READ_ONLY` | `0` | `1` drops every tool that can change broker state or send anything outward. The server then advertises 37 read-only tools and refuses the rest, even if a client asks for them by name. |
-| `OPENALGO_MCP_TOOLSETS` | all | Comma-separated subset of `orders`, `account`, `marketdata`, `research`, `utility`. Unknown names are ignored and logged. |
+| `OPENALGO_MCP_READ_ONLY` | `0` | `1` drops every tool that can change broker state or send anything outward. The server then advertises 45 read-only tools and refuses the rest, even if a client asks for them by name. |
+| `OPENALGO_MCP_TOOLSETS` | all | Comma-separated subset of `orders`, `account`, `marketdata`, `research`, `utility`, `runs`. Unknown names are ignored and logged. |
 | `OPENALGO_MCP_TRUST_ENVELOPE` | `1` | `0` returns bare tool payloads instead of the trust-boundary envelope described below. |
 
 Both filters apply to the stdio and HTTP transports, so a read-only stdio
@@ -136,10 +136,10 @@ install.
 
 ### Read-only mode
 
-The single most useful setting while you are getting comfortable. Unlike
-analyzer mode, which the assistant can switch off by itself with
-`analyzer_toggle`, read-only is enforced at startup and the model has no
-tool that can undo it:
+The single most useful setting while you are getting comfortable. It is
+enforced at startup and the model has no tool that can undo it. Nor can the
+assistant leave analyzer mode by itself: `analyzer_toggle` is disabled, and
+the mode is only changed in the OpenAlgo UI. To turn read-only mode on:
 
 ```json
 {
@@ -266,6 +266,35 @@ The MCP server provides the following categories of tools:
 - `get_historical_data` - Retrieve historical price data
 - `get_option_chain` - Get option chain with real-time quotes for all strikes
 
+### Runs
+Runs are strategies trading together in the Sandbox with their own capital.
+- `runs_list` - List the Runs: id, name and state (draft, active, paused or stopped)
+- `run_get` - Get one Run's state and each of its strategies' states
+- `run_start` - Start a Run, or resume a paused one
+- `run_pause` - Pause a trading Run
+
+Every start and pause sends the operator a WhatsApp message, and the tool's
+answer says whether it went out. One Run can be started 3 times a minute and 10
+an hour, and paused as often (`RUN_CHANGE_RATE_LIMIT`); past that the call is
+refused as `rate_limited`. Stopping a Run for good and the Kill switch are not
+offered over MCP. Over the hosted (HTTP) transport the first two need
+the `read:runs` scope and the last two `write:runs`; `OPENALGO_MCP_READ_ONLY=1`
+drops the last two on either transport.
+
+What the Runs did, read from OpenAlgo's own files on the server (`read:runs`):
+- `runs_status` - Every Run's state, with each strategy's health report and last session
+- `run_ledger` - A Run's latest ledger rows, one per session
+- `run_audit` - A Run's audit events of one day
+- `run_events` - What OpenAlgo did with the Runs' strategies at each open
+- `deploy_status` - The release the deploy pipeline last wrote down
+- `snapshot_status` - The D2 closes snapshot, and which closes each D2 Run used today
+
+These read the directory holding `db/`, `strategies/` and `paper_data/`: this
+install's own (`/app` in the container), else `/srv/data/openalgo`. Set
+`OPENALGO_STATE` if it is elsewhere. Only the Runs of your API key's owner are
+shown, which OpenAlgo is asked for. A file that cannot be read is an
+`unavailable` error naming it, never an empty answer.
+
 ### Instrument Search
 - `search_instruments` - Search for trading instruments
 - `get_symbol_info` - Get detailed symbol information
@@ -285,7 +314,7 @@ The MCP server provides the following categories of tools:
 - `get_timings` - Get exchange trading timings for a date (date is optional — defaults to today)
 - `check_holiday` - Quick pre-trade check: is a given date a holiday on a specific exchange?
 - `analyzer_status` - Get current analyzer mode status
-- `analyzer_toggle` - Toggle between analyze (simulated) and live trading mode
+- `analyzer_toggle` - Disabled by the operator. It changes nothing and answers that the mode is only changed in the OpenAlgo UI, with the Live/Analyze switch at the top of every page
 - `calculate_margin` - Calculate margin requirements for positions
 
 ## Usage Examples

@@ -33,6 +33,12 @@ from database.oauth_db import (
 from database.user_db import User, find_user_by_exact_username
 from limiter import limiter
 from utils.logging import get_logger
+from utils.mcp_tool_registry import (
+    SCOPE_READ_ACCOUNT,
+    SCOPE_READ_MARKET,
+    SCOPE_READ_RUNS,
+    WRITE_SCOPES,
+)
 from utils.oauth_codes import consume as consume_code
 from utils.oauth_codes import discard as discard_code
 from utils.oauth_codes import issue as issue_code
@@ -96,12 +102,6 @@ def _wellknown_after_request(response):
 DCR_RATE_LIMIT = "10 per hour"
 TOKEN_RATE_LIMIT = "20 per minute"
 
-# Scope catalogue. write:orders is gated by a separate env var so MCP is
-# read-only out of the box.
-SCOPE_READ_MARKET = "read:market"
-SCOPE_READ_ACCOUNT = "read:account"
-SCOPE_WRITE_ORDERS = "write:orders"
-
 MAX_CLIENT_NAME_LEN = 200
 MAX_REDIRECT_URIS = 5
 MAX_REDIRECT_URI_LEN = 2000
@@ -125,13 +125,13 @@ def _public_url() -> str:
 def _supported_scopes() -> list[str]:
     """Scopes we are willing to advertise + grant.
 
-    ``write:orders`` is opt-in via MCP_OAUTH_WRITE_SCOPE_ENABLED. While
-    that flag is False the scope is not advertised in discovery and any
-    DCR or token request that asks for it returns ``invalid_scope``.
+    The write scopes are gated by MCP_OAUTH_WRITE_SCOPE_ENABLED. While
+    that flag is False they are not advertised in discovery and any DCR
+    or token request that asks for one returns ``invalid_scope``.
     """
-    scopes = [SCOPE_READ_MARKET, SCOPE_READ_ACCOUNT]
+    scopes = [SCOPE_READ_MARKET, SCOPE_READ_ACCOUNT, SCOPE_READ_RUNS]
     if os.getenv("MCP_OAUTH_WRITE_SCOPE_ENABLED", "True").lower() == "true":
-        scopes.append(SCOPE_WRITE_ORDERS)
+        scopes += sorted(WRITE_SCOPES)
     return scopes
 
 
@@ -558,7 +558,7 @@ _CONSENT_TEMPLATE = """\
       {% for s in scopes %}
       <li>
         <div class="scope-name">{{ s }}</div>
-        <div class="scope-desc">{% if s == 'read:market' %}Read live and historical market data — quotes, depth, history.{% elif s == 'read:account' %}Read your portfolio — orders, holdings, positions, funds.{% elif s == 'write:orders' %}Place, modify and cancel real orders on your behalf.{% else %}{{ s }}{% endif %}</div>
+        <div class="scope-desc">{% if s == 'read:market' %}Read live and historical market data — quotes, depth, history.{% elif s == 'read:account' %}Read your portfolio — orders, holdings, positions, funds.{% elif s == 'write:orders' %}Place, modify and cancel real orders on your behalf.{% elif s == 'read:runs' %}Read your Runs: their names, whether they are trading, their health, their ledgers with profit and loss, and their audit trails. Also which release is deployed here.{% elif s == 'write:runs' %}Start and pause your Runs in the Sandbox.{% else %}{{ s }}{% endif %}</div>
       </li>
       {% endfor %}
     </ul>
@@ -567,8 +567,8 @@ _CONSENT_TEMPLATE = """\
     <div class="totp">
       <strong>2FA confirmation required</strong>
       <p style="margin: 8px 0 0; font-size: 13px;">
-        This client wants <code>write:orders</code>. Enter the 6-digit code
-        from your authenticator app to authorize order-placement.
+        This client wants {% for s in write_scopes %}<code>{{ s }}</code>{% if not loop.last %} and {% endif %}{% endfor %}.
+        Enter the 6-digit code from your authenticator app to authorize that.
       </p>
     </div>
     {% endif %}
@@ -638,6 +638,7 @@ def _render_consent(**ctx):
     its origin here is safe.
     """
     ctx.setdefault("csrf_token_value", _csrf_token_value())
+    ctx["write_scopes"] = [s for s in ctx["scopes"] if s in WRITE_SCOPES]
     body = render_template_string(_CONSENT_TEMPLATE, **ctx)
     from flask import make_response
 
@@ -741,7 +742,7 @@ def authorize_endpoint():
     if user is None:
         return _oauth_error("server_error", "Authenticated user not found.", 500)
 
-    write_requested = SCOPE_WRITE_ORDERS in requested_scopes
+    write_requested = not WRITE_SCOPES.isdisjoint(requested_scopes)
     requires_fresh_totp = (
         write_requested and user.is_totp_required_for("mcp")
     )

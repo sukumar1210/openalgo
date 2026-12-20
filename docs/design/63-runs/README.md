@@ -363,13 +363,28 @@ default: anything the reader cannot vouch for reads as unknown, with the
 reason. Nothing reads processes, because a process that is running is not a
 session that is healthy.
 
-**The file.** `paper_data/runs_status/<ALGO_PAPER_RUN>.json`, written whole and
-put in place with `os.replace`: as the session's stage changes (refreshed while
-it holds a position and while it waits for a mark), and once more when the
-session ends. A killed writer leaves a `.tmp` file beside it, never a cut-off
-status file, so a malformed file is a fault worth a warning. In the container
-the directory is `/app/paper_data/runs_status`; a development checkout has no
-such directory, and every runtime reads as unknown.
+**The file.** `runs_status/<ALGO_PAPER_RUN>.json`, written whole and put in
+place with `os.replace`: as the session's stage changes (refreshed while it
+holds a position and while it waits for a mark), and once more when the session
+ends. A killed writer leaves a `.tmp` file beside it, never a cut-off status
+file, so a malformed file is a fault worth a warning.
+
+**Where it is.** A strategy in a Run writes it in its own state directory,
+`strategies/state/<host id>/`, as it does its ledger. `run_status.read_strategy`
+reads there first. A strategy with no `ALGO_PAPER_RUN` of its own keeps its
+script's name, which OpenAlgo does not know: the newest file in its directory is
+its report, and the last by name of two written at once. Only when there is no
+file of its own is the older shared directory read, `paper_data/runs_status`
+(`/app/paper_data/runs_status` in the container), and the Run page then says so. `source` in the answer is `own`, `shared`, or
+null with no report at all. A directory of its own that cannot be read, or a
+file in it that cannot be vouched for, reads as unknown and never sends the
+reader to the shared one, whose file may be months old. Stopping a Run leaves
+the directory, so a stopped Run shows what its strategies last reported.
+
+**Limit.** A strategy keeps its directory when an edit of the Run gives its seat
+another script. Unless the new script has an `ALGO_PAPER_RUN` the earlier one
+did not, the earlier one's last report is shown as its own until it first
+reports, or until that report expires: normally 09:17 on the next trading day.
 
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -413,6 +428,128 @@ such directory, and every runtime reads as unknown.
 - A bad file never raises: no file can make the Runs pages fail.
 - A Run's row shows the worst of its members' states: fault, then warning,
   then unknown, then healthy (`worst`).
+
+## Over the API and MCP
+
+An assistant, or any program holding the API key, can read Runs, start one and
+pause one. Code: `restx_api/runs.py`, the `runs` toolset in `mcp/mcpserver.py`
+and `services/notifier.py`.
+
+| `POST /api/v1/runs` | MCP tool | Scope over HTTP | Answer |
+| --- | --- | --- | --- |
+| `/` | `runs_list` | `read:runs` | `id`, `name` and `state` of every Run |
+| `/state` with `run_id` | `run_get` | `read:runs` | also `execution`, and each strategy's label, state and message |
+| `/start` with `run_id` | `run_start` | `write:runs` | the state after it, and `notification` |
+| `/pause` with `run_id` | `run_pause` | `write:runs` | also `did_not_stop` |
+
+The key goes in the body as `apikey`. An answer never carries an account's key
+or a strategy's settings.
+
+**Stop, the Kill switch, create, edit and delete are not offered.** Stop ends a
+Run for good and the Kill switch closes what it holds, so they stay on the Runs
+page with a person in front of them. If either is ever added here, it must
+first be confirmed explicitly by the operator, naming the Run, for that one
+call. Start and Pause undo each other and need no such step.
+
+| Refusal | `error_type` | Status |
+| --- | --- | --- |
+| No Run with that id | `not_found` | 404 |
+| Starting a Run already trading, or pausing one that is not | `unchanged` | 409 |
+| A Run's own rule, such as starting a stopped Run | `refused` | 400 |
+| One Run started, or paused, too often | `rate_limited` | 429 |
+| The state could not be read, or the change did not finish | `unavailable` | 503 |
+
+`unavailable` is never an empty list or a Run shown as stopped. After a start
+or pause it means part of the change may have been made, so read the Run before
+trying again. A paused Run with a strategy that did not stop can be paused
+again: that asks the strategy again.
+
+**The operator is told of every start and pause**, by the endpoint and so
+whoever called it: the action, the Run, who asked and through what, the result
+and the time. An MCP client is named as it named itself (`over "MCP client
+ChatGPT"`); a program calling the endpoint can name itself with `source`, and is
+`API` if it does not. A name is plain letters, digits, spaces and hyphens, 40 at
+most, and in quotes, so it cannot format the message or put a link in it. The
+API key has no label to show.
+
+`services/notifier.py` is the one door. `notify(text)` knows no channel; a
+channel is a class with `send` and a line in `NOTIFIERS`. WhatsApp, through the
+paired device, is the only one, and there is no fallback. A message that did not
+go out leaves the change in place and comes back as `notification.sent` false
+with the reason, and a `warning`.
+
+**A change that did not finish is told too.** The state is saved before the day
+is opened or the strategies are stopped, so a failure after that can leave a Run
+trading, or a strategy running in a paused one. The message then starts
+`CRITICAL: Run start did not finish` and gives the state as it is now, or
+`unknown`, and the caller gets `unavailable`. Only a refusal that changed nothing
+is told to the caller alone.
+
+**The chat cannot be flooded**, because an account that sends too many messages
+can be banned from WhatsApp and this is the operator's only alert channel. One
+Run can be started 3 times a minute and 10 an hour, and paused as often, counted
+apart so that a loop of starts cannot use up the pause (`RUN_CHANGE_RATE_LIMIT`).
+Past that the call is refused, nothing is done and no message is sent. A call
+that leaves the state as it was and would only repeat the last message about that
+Run, such as asking a strategy that will not stop again, sends none for 15
+minutes. A state that did change is always told. Both are kept in memory, so a
+restart of OpenAlgo starts them afresh.
+
+**Scopes.** `write:runs` is granted like `write:orders`: only while
+`MCP_OAUTH_WRITE_SCOPE_ENABLED` is on, with a fresh 2FA code when the admin asks
+for one for MCP, and under the write rate limit. A client connected before this
+has neither scope until it is connected again.
+
+### What the Runs did, over MCP
+
+Six more tools read the files a Run leaves on the server. Code:
+`mcp/run_state.py`, ported from algo-trading's `ops_mcp`. All are read only,
+need `read:runs`, and stay in `OPENALGO_MCP_READ_ONLY=1`.
+
+| MCP tool | Read from |
+| --- | --- |
+| `runs_status` | each strategy's status file (see "Runtime status") and newest `paper_audit/` file |
+| `run_ledger` | `paper_ledger_<ledger name>.jsonl` |
+| `run_audit` | `paper_audit/<day>-*.jsonl` |
+| `run_events` | `strategy_run_events`: `day_opened`, `member_not_let_in`, `release_adopted` |
+| `deploy_status` | `paper_data/deploy_status.json`, which algo-trading's deploy pipeline writes |
+| `snapshot_status` | `paper_data/d2_closes_1514.csv`, and each D2 Run's `UNIVERSE_READY` event of today |
+
+- **Whose Runs.** The tools ask `POST /api/v1/runs` for the Runs of the API
+  key's owner and answer only for those. A name is unique to an owner, so it is
+  never ambiguous. With OpenAlgo not answering within 10 seconds, all but
+  `deploy_status` are unavailable.
+- **Whose file it is.** A Run's strategies are the `run_member` entries in
+  `strategy_configs.json` with its id, and each keeps its records in
+  `strategies/state/<entry id>/`. A stopped Run has no entries, so its records
+  are unavailable: a ledger of the same name in `paper_data/` is from before
+  Runs. So are those of a Run with several strategies, which has no one ledger.
+- **Under which name.** A strategy writes its records as its `ALGO_PAPER_RUN`,
+  which need not be the Run's name; one that sets none is known by its newest
+  status file. An audit file with events, none of them under that name, is
+  unavailable and not an empty day.
+- **Health has one reader.** `run_state.py` loads `services/run_status.py`, the
+  one the Runs pages use, so the two cannot differ. Both files load on first
+  use: without the reader only health is unavailable, and without `run_state.py`
+  only these six tools are.
+- **Secrets.** Every answer passes one redaction: a value under a name such as
+  `APP_KEY`, `api-key`, `Authorization` or `pwd`, and inside a text `NAME=value`,
+  JSON, `--api-key value`, a cookie line, a bearer token, `user:password@` in an
+  address, and `key=`, `code=` and signatures in a query. **Not recognised:** a
+  secret with no such name beside it, a PEM block, a name spelled with
+  look-alike letters, and the names `auth`, `pin` and `sessionid`. Nor is every
+  harmless value spared: `tokens: 12` and `pass: 3` are hidden.
+- A D2 Run is told by its name starting with `d2`. Nothing on the host records
+  it, so `snapshot_status` says in its answer that it assumes this.
+- **Unavailable is never empty.** A source that cannot be read is an error
+  naming the file and the first directory missing, which in the container is the
+  mount it does not have. In `runs_status` and `snapshot_status` only the part
+  that lacks it says so.
+- **Not included:** whether a Run is set up correctly, which algo-trading's
+  `make runs` and `make run-setup` check, and whether the deploy window is open.
+- The stdio server is a process of its own and must not import
+  `utils/logging.py`, which would rewrite the running app's `log/errors.jsonl`.
+  So `run_state.py` and `services/run_status.py` use the standard library only.
 
 ## Not yet
 

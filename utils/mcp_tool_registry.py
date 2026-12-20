@@ -39,11 +39,19 @@ logger = get_logger(__name__)
 
 
 # --------------------------------------------------------------------
-# Scope catalogue. Three-way split per docs/prd/remote-mcp.md.
+# Scope catalogue, per docs/prd/remote-mcp.md.
 # --------------------------------------------------------------------
 SCOPE_READ_MARKET = "read:market"
 SCOPE_READ_ACCOUNT = "read:account"
 SCOPE_WRITE_ORDERS = "write:orders"
+SCOPE_READ_RUNS = "read:runs"
+SCOPE_WRITE_RUNS = "write:runs"
+
+#: Scopes whose tools change something. The transport gives each of them the
+#: write rate limit and the pre-execution log line, and OAuth grants them only
+#: while MCP_OAUTH_WRITE_SCOPE_ENABLED is on, with a fresh 2FA code when the
+#: admin asks for one.
+WRITE_SCOPES = frozenset({SCOPE_WRITE_ORDERS, SCOPE_WRITE_RUNS})
 
 
 # --------------------------------------------------------------------
@@ -109,6 +117,17 @@ TOOL_SCOPES: dict[str, str] = {
     "screen_instruments": SCOPE_READ_MARKET,
     "multi_timeframe_analysis": SCOPE_READ_MARKET,
     "correlation_beta": SCOPE_READ_MARKET,
+    # ---- Runs: state, start and pause. Stop and the Kill switch are not offered. ----
+    "runs_list": SCOPE_READ_RUNS,
+    "run_get": SCOPE_READ_RUNS,
+    "runs_status": SCOPE_READ_RUNS,
+    "run_ledger": SCOPE_READ_RUNS,
+    "run_audit": SCOPE_READ_RUNS,
+    "run_events": SCOPE_READ_RUNS,
+    "deploy_status": SCOPE_READ_RUNS,
+    "snapshot_status": SCOPE_READ_RUNS,
+    "run_start": SCOPE_WRITE_RUNS,
+    "run_pause": SCOPE_WRITE_RUNS,
     # ---- Info / introspection — readable by anyone with any scope ----
     # These are exempt from the scope filter because they help clients
     # discover what they can do. Implementing as read:market keeps the
@@ -329,16 +348,16 @@ def audit_registry() -> None:
         scope = TOOL_SCOPES.get(name)
         if scope is None or name in WRITE_SCOPE_EXCEPTIONS:
             continue
-        if not meta.read_only and scope != SCOPE_WRITE_ORDERS:
+        if not meta.read_only and scope not in WRITE_SCOPES:
             logger.warning(
                 f"MCP tool '{name}' is annotated as a write "
                 f"(readOnlyHint=False) but carries scope '{scope}'. A read-only "
                 "token could call it. Fix the scope in "
                 "utils/mcp_tool_registry.py or the annotation in mcp/mcpserver.py."
             )
-        elif meta.read_only and scope == SCOPE_WRITE_ORDERS:
+        elif meta.read_only and scope in WRITE_SCOPES:
             logger.warning(
                 f"MCP tool '{name}' is annotated read-only but requires the "
-                f"'{SCOPE_WRITE_ORDERS}' scope. Clients will be denied a call "
+                f"'{scope}' scope. Clients will be denied a call "
                 "their annotations say is safe."
             )

@@ -1,8 +1,12 @@
 import functools
+import importlib.util
 import json
 import os
+import re
 import sys
+from contextvars import ContextVar
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -133,7 +137,7 @@ def _to_json(payload: Any) -> str:
 #     order" before asking the user to approve the call.
 #   * Toolset membership, so an operator can boot a narrower server
 #     (OPENALGO_MCP_TOOLSETS / OPENALGO_MCP_READ_ONLY) instead of
-#     exposing all 49 tools to every client.
+#     exposing all 59 tools to every client.
 #   * Output risk, which selects the trust-boundary warning wrapped
 #     around the response.
 #
@@ -189,7 +193,7 @@ TRUST_ENVELOPE_ENABLED = _env_flag("OPENALGO_MCP_TRUST_ENVELOPE", "1")
 # rather than fatal — a typo must not silently disable order placement
 # without the operator noticing at boot, so it is recorded in
 # UNKNOWN_TOOLSETS for the HTTP transport to log.
-ALL_TOOLSETS = ("orders", "account", "marketdata", "research", "utility")
+ALL_TOOLSETS = ("orders", "account", "marketdata", "research", "utility", "runs")
 _requested_toolsets = {
     t.strip().lower()
     for t in os.environ.get("OPENALGO_MCP_TOOLSETS", "").split(",")
@@ -1698,24 +1702,34 @@ def analyzer_status() -> str:
         return _fail("getting analyzer status", e)
 
 
-# Tool to toggle analyzer mode
-@openalgo_tool('orders', title="Toggle Analyzer Mode", destructive=True)
+# Tool to toggle analyzer mode. Disabled by the operator: a wrong call switches
+# simulated orders to live and sends them to the real broker. It stays registered
+# so a client that asks for it is told why, and where the mode is changed.
+@openalgo_tool('orders', title="Toggle Analyzer Mode (disabled)", destructive=True)
 def analyzer_toggle(mode: bool) -> str:
     """
-    Toggle the analyzer mode between analyze (simulated) and live trading.
+    Disabled by the operator: this tool changes nothing, whichever mode is asked for.
+
+    The analyzer mode can only be changed by a person in the OpenAlgo UI, with the
+    Live/Analyze switch at the top of every page. Call analyzer_status to read the
+    current mode.
 
     Args:
-        mode: True for analyze mode (simulated), False for live mode
+        mode: Ignored.
 
     Returns:
-        JSON with updated analyzer status:
-        - data.analyze_mode, data.message, data.mode, data.total_logs
-        - status: 'success' or 'error'
-
-    Example:
-        analyzer_toggle(True)  # Switch to analyze mode (simulated responses)
-        analyzer_toggle(False) # Switch to live trading mode
+        JSON error object with error_type 'disabled' and retry_safe false.
     """
+    return _error(
+        "analyzer_toggle has been manually disabled by the operator, so nothing was "
+        "changed. The mode can only be changed in the OpenAlgo UI, with the "
+        "Live/Analyze switch at the top of every page. Call analyzer_status to read "
+        "the current mode.",
+        error_type="disabled",
+        retry_safe=False,
+    )
+
+    # Unreachable while the tool is disabled.
     try:
         response = client.analyzertoggle(mode=mode)
         return _write_result(
@@ -2553,6 +2567,298 @@ def correlation_beta(
         )
     except Exception as e:
         return _fail("calculating correlation/beta", e)
+
+
+# ============================================================
+# RUNS — strategies trading together in the Sandbox
+# ============================================================
+# State, start and pause. Stop (which ends a Run for good) and the Kill
+# switch (which closes everything it holds) are not offered, and neither
+# is creating, editing or deleting a Run: /api/v1/runs has no such route.
+
+_RUN_STATE_TOOL = "run_get"
+
+#: The hosted client making this call, set by blueprints/mcp_http.py. Over stdio
+#: the session itself says who is connected.
+HTTP_CLIENT_NAME: ContextVar[str | None] = ContextVar("http_client_name", default=None)
+#: The longest caller /api/v1/runs accepts.
+_CALLER_MAX = 40
+
+
+def _caller() -> str:
+    """What is asking, for the operator's message: "MCP client <name>", or just "MCP".
+
+    A client picks its own name, so only plain letters, digits and hyphens are kept:
+    nothing that could format that message, start a line of it or make a link.
+    """
+    name = HTTP_CLIENT_NAME.get()
+    if name is None:
+        try:
+            name = mcp.get_context().session.client_params.clientInfo.name
+        except (AttributeError, ValueError):  # no session, or one that did not say
+            name = ""
+    name = " ".join(re.sub(r"[^A-Za-z0-9-]", " ", name).split())
+    return f"MCP client {name}"[:_CALLER_MAX].strip() if name else "MCP"
+
+
+def _runs_request(
+    path: str,
+    action: str,
+    *,
+    write: bool = False,
+    timeout: Any = httpx.USE_CLIENT_DEFAULT,
+    **body: Any,
+) -> str:
+    """POST to /api/v1/runs/<path>; its data as JSON, or its refusal as a tool error.
+
+    Through the SDK's pooled client, since the SDK has no method for Runs.
+
+    Args:
+        path: The route under /api/v1/runs/, empty for the list.
+        action: Present participle for the error messages, e.g. "starting the Run".
+        write: True when the call may have changed the Run. An answer that does not
+            say how it went then tells the model to read the Run before retrying.
+        timeout: Seconds to wait for an answer. The SDK's own when omitted.
+        **body: The request's fields besides the key.
+    """
+    try:
+        response = client.client.post(
+            f"{client.base_url}runs/{path}",
+            json={"apikey": client.api_key, **body},
+            timeout=timeout,
+        )
+    except Exception as e:
+        return _fail(action, e, write=write, verify_with=_RUN_STATE_TOOL)
+    try:
+        answer = response.json()
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        answer = {}
+    if answer.get("status") == "success":
+        return json.dumps(answer["data"], indent=2, default=str)
+
+    # Every refusal names its type; an answer without one did not come from the Runs API.
+    error_type = answer.get("error_type", "unavailable")
+    message = answer.get("message") or f"OpenAlgo gave no usable answer while {action}."
+    if write and error_type == "unavailable":
+        return _error(
+            message,
+            error_type=error_type,
+            retry_safe=False,
+            verify_first=True,
+            verify_with=_RUN_STATE_TOOL,
+        )
+    return _error(message, error_type=error_type)
+
+
+@openalgo_tool('runs', title="List Runs")
+def runs_list() -> str:
+    """
+    List the Runs: strategies trading together in the Sandbox with their own capital.
+
+    Returns:
+        JSON list of {id, name, state}. state is draft, active (trading), paused or
+        stopped. An error with error_type 'unavailable' means the state is not known,
+        not that there are no Runs.
+    """
+    return _runs_request("", "listing the Runs")
+
+
+@openalgo_tool('runs', title="Get Run State")
+def run_get(run_id: int) -> str:
+    """
+    Get one Run's state, and the state of each of its strategies.
+
+    Args:
+        run_id: The Run's id, from runs_list
+
+    Returns:
+        JSON with id, name, state (draft, active, paused or stopped), execution, and
+        strategies: label, and for a direct Run also state (running, waiting, stopped,
+        error or not_let_in) with a message saying why. An error with error_type
+        'unavailable' means the state is not known, not that the Run is stopped.
+    """
+    return _runs_request("state", "reading the Run", run_id=run_id)
+
+
+@openalgo_tool('runs', title="Start Run", write=True)
+def run_start(run_id: int) -> str:
+    """
+    Start a Run trading in the Sandbox, or resume a paused one.
+
+    The operator is sent a message. A Run that is already trading is refused with
+    error_type 'unchanged', and one that has stopped cannot be started again.
+
+    Args:
+        run_id: The Run's id, from runs_list
+
+    Returns:
+        JSON with the Run's state after the start, and notification: whether the
+        operator's message was sent. If there is a warning, tell the user: the Run
+        was started but the operator was not told.
+    """
+    return _runs_request("start", "starting the Run", write=True, run_id=run_id, source=_caller())
+
+
+@openalgo_tool('runs', title="Pause Run", write=True)
+def run_pause(run_id: int) -> str:
+    """
+    Pause a trading Run. Its strategies stop; what its accounts hold stays until the
+    square-off.
+
+    The operator is sent a message. A Run that is not trading is refused with
+    error_type 'unchanged'.
+
+    Args:
+        run_id: The Run's id, from runs_list
+
+    Returns:
+        JSON with the Run's state after the pause; did_not_stop, the strategies still
+        running (pause the Run again to ask them again); and notification: whether the
+        operator's message was sent. If there is a warning, tell the user.
+    """
+    return _runs_request("pause", "pausing the Run", write=True, run_id=run_id, source=_caller())
+
+
+# What the Runs did, from the files OpenAlgo holds on this server, read only.
+# mcp/run_state.py has the rules. OpenAlgo is asked one thing: which Runs these are.
+
+
+#: How long the records wait to hear whose Runs these are. The SDK waits 120 seconds.
+RUNS_LOOKUP_SECONDS = 10.0
+
+
+@functools.cache
+def _run_state():
+    """mcp/run_state.py, by its path: this directory is no package, and no import path over HTTP.
+
+    On first use and not at import, so that a fault in it costs its own tools and no others.
+    """
+    path = Path(__file__).with_name("run_state.py")
+    spec = importlib.util.spec_from_file_location("openalgo_mcp_run_state", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _own_runs() -> dict[str, dict]:
+    """The Runs of this API key's owner, by name, as runs_list answers them."""
+    runs = json.loads(_runs_request("", "reading the Runs", timeout=RUNS_LOOKUP_SECONDS))
+    if isinstance(runs, dict):
+        raise _run_state().SourceUnavailable(runs["error"]["message"])
+    return {run["name"]: run for run in runs}
+
+
+def _run_state_answer(question: str, *args: Any, about_runs: bool = True) -> str:
+    """The answer of run_state's function of that name as JSON, its secrets redacted, or why not."""
+    try:
+        run_state = _run_state()
+    except Exception as e:
+        return _error(f"mcp/run_state.py could not be loaded: {e}", error_type="unavailable")
+    try:
+        if about_runs:
+            args = (_own_runs(), *args)
+        read = getattr(run_state, question)
+        answer = run_state.redact(read(run_state.state_root(), *args))
+        return json.dumps(answer, indent=2, default=str)
+    except run_state.BadArgument as e:
+        return _error(str(e), error_type="invalid")
+    except run_state.SourceUnavailable as e:
+        return _error(str(e), error_type="unavailable")
+    except Exception as e:
+        return _fail("reading the Runs' records", e)
+
+
+@openalgo_tool('runs', title="Runs Status", open_world=False)
+def runs_status() -> str:
+    """
+    Every Run's state, with each strategy's own health report and its last session.
+
+    Returns:
+        JSON with rows: run, state (draft, active, paused or stopped) and strategies.
+        Each strategy has health (state healthy, warning, fault or unknown, the message
+        the Runs page shows, and as_of) and last_session (day, the stage it reached,
+        whether it ended). Unknown, or {"unavailable": why} in place of a part, means it
+        could not be read: not that it is fine, or never ran. Whether a Run is set up
+        correctly is not included.
+    """
+    return _run_state_answer("runs_status")
+
+
+@openalgo_tool('runs', title="Run Ledger", open_world=False)
+def run_ledger(run: str, last_n: int = 30) -> str:
+    """
+    A Run's latest ledger rows, one per session, oldest first.
+
+    Args:
+        run: The Run's name, from runs_status
+        last_n: How many rows, at least 1. At most 200 are returned.
+
+    Returns:
+        JSON with rows (session, status, gross_bps, net_costed_bps, explicit_cost_bps,
+        symbol), truncated and total
+    """
+    return _run_state_answer("run_ledger", run, last_n)
+
+
+@openalgo_tool('runs', title="Run Audit", open_world=False)
+def run_audit(run: str, date: str, events: list[str] | None = None) -> str:
+    """
+    A Run's audit events of one day, in order.
+
+    Args:
+        run: The Run's name, from runs_status
+        date: YYYY-MM-DD
+        events: Only these event types, e.g. ["UNIVERSE_READY", "LATE_ENTRY"]. All if omitted.
+
+    Returns:
+        JSON with rows (event_type, seq, timestamp, severity, error_code, component,
+        symbol, detail), truncated and total. At most the first 200 are returned.
+    """
+    return _run_state_answer("run_audit", run, date, events)
+
+
+@openalgo_tool('runs', title="Run Events", open_world=False)
+def run_events(run: str | None = None, last_n: int = 50) -> str:
+    """
+    What OpenAlgo did with the Runs' strategies at each open, newest first: day_opened,
+    member_not_let_in and release_adopted.
+
+    Args:
+        run: The Run's name, from runs_status. Every Run if omitted.
+        last_n: How many, at least 1. At most 200 are returned.
+
+    Returns:
+        JSON with rows (run, kind, detail, at), truncated and total. at is in UTC.
+    """
+    return _run_state_answer("run_events", run, last_n)
+
+
+@openalgo_tool('runs', title="Deploy Status", open_world=False)
+def deploy_status() -> str:
+    """
+    What the deploy pipeline last wrote down: the release that is live, the one asked for
+    and when it was deployed.
+
+    Returns:
+        JSON with deploy: the pipeline's own fields. written_at is when it wrote them;
+        anything since then is not in it.
+    """
+    return _run_state_answer("deploy_status", about_runs=False)
+
+
+@openalgo_tool('runs', title="Snapshot Status", open_world=False)
+def snapshot_status() -> str:
+    """
+    The D2 closes snapshot file, and which closes each D2 Run used today.
+
+    Returns:
+        JSON with snapshot (size, header, when it was written, how many names have no
+        close), day, sources_used_today per D2 Run, and assumed: how a D2 Run is told
+        from the others. {"unavailable": why} in place of a part means it could not be read.
+    """
+    return _run_state_answer("snapshot_status")
 
 
 _finalize_registry()

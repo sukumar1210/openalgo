@@ -8,6 +8,31 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Runs: Health shows what each strategy reports (fork)
+
+- **Fixed: Health said Unknown, or an old date, while the strategies were
+  reporting.** A strategy in a Run writes its status in its own folder, and the
+  pages read only the older shared one. They now read the strategy's own first.
+  The shared one is used only when there is no report of its own, and the Run
+  page says so.
+- **Fixed: a strategy that does not set its own ledger name showed no Health**
+  and was left out of its Run's. Its report is now read too, and a strategy that
+  has reported nothing says Unknown.
+- **A stopped Run keeps showing what its strategies last reported.**
+- **New: the Runs list says what is wrong, not only Warning.** The Health column
+  shows the strategy's own words, such as "Warning since 09:16: the entry was
+  late". In a Run of several strategies it names the ones in the worst state.
+
+### MCP: an assistant can no longer switch between Analyze and Live (fork)
+
+- **Now refused:** the MCP tool `analyzer_toggle` changes nothing, over stdio
+  and over HTTP, and answers that the operator disabled it. The mode is changed
+  only in the OpenAlgo UI, with the Live/Analyze switch at the top of every
+  page. A wrong call used to turn simulated orders into real ones.
+- **Unchanged:** `analyzer_status` still reads the mode and the tool is still
+  listed. `POST /api/v1/analyzer/toggle` still works for a program holding your
+  API key, except in Semi-Auto mode, as before.
+
 ### Runs: act on several Runs at once, and delete any Run that never traded (fork)
 
 - **New: bulk Start, Pause, Stop and Delete on /runs.** Tick the Runs, press
@@ -25,6 +50,47 @@ fix, live in [docs/releases](releases/).
   the message names the strategy. Delete it again a minute later.
 - **For developers:** `DELETE /runs/api/runs/<id>` now answers
   `{"id", "name", "deleted": true}`.
+
+### Runs: an assistant can read, start and pause them over MCP (fork)
+
+- **New: four MCP tools.** `runs_list` and `run_get` read the Runs' states;
+  `run_start` and `run_pause` start and pause one. The same four are at
+  `POST /api/v1/runs` for any program holding your API key.
+- **You are told.** Every start and pause made this way sends you a WhatsApp
+  message naming the Run, the action, who asked and the result. If it cannot be
+  sent, the change stands and the answer says the message did not go out. A start
+  or pause that failed part of the way is told as CRITICAL, with the Run's state
+  as it is now.
+- **A loop cannot flood your WhatsApp.** One Run can be started 3 times a minute
+  and 10 an hour, and paused as often, this way; past that the call is refused
+  and nothing is done. Change it with `RUN_CHANGE_RATE_LIMIT` in `.env`. The Runs
+  page has no such limit.
+- **Not offered, on purpose:** stopping a Run for good, the Kill switch, and
+  creating, editing or deleting a Run. Use the Runs page.
+- **Hosted MCP clients** (ChatGPT, Claude on the web) need the new scopes
+  `read:runs` and `write:runs`. Connect the client again to grant them.
+  `MCP_OAUTH_WRITE_SCOPE_ENABLED` and MCP 2FA now cover `write:runs` as well as
+  `write:orders`, and `OPENALGO_MCP_READ_ONLY=1` drops the start and pause tools.
+- **Refused in words, not quietly accepted:** starting a Run already trading and
+  pausing one that is not. A state that could not be read is an error saying so,
+  never an empty list or a Run shown as stopped.
+
+### Runs: an assistant can read what they did over MCP (fork)
+
+- **New: six read-only MCP tools.** `runs_status` (each Run's state, health
+  report and last session), `run_ledger`, `run_audit`, `run_events`,
+  `deploy_status` and `snapshot_status`. They need the `read:runs` scope and
+  stay available with `OPENALGO_MCP_READ_ONLY=1`.
+- **A client that already has `read:runs` gets them without being asked again,**
+  ledgers with profit and loss and audit trails included. Revoke it under Remote
+  MCP if it should not. The consent screen now names all of it.
+- **A missing file is an error naming it,** never an empty list, and a health
+  report that is out of date reads as unknown. Secrets are redacted.
+- **Not covered:** whether a Run is set up correctly, and the records of a Run
+  that has been stopped or has several strategies. `deploy_status` is
+  unavailable until algo-trading's deploy pipeline writes its file.
+- **If OpenAlgo's data is not beside its code,** set `OPENALGO_STATE` to the
+  directory holding `db/`, `strategies/` and `paper_data/`.
 
 ### Python Strategies: a strategy can no longer be given a Sandbox account of its own (fork)
 

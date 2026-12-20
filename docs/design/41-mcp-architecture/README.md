@@ -39,8 +39,10 @@ Supported scopes are:
 | `read:market` | Quotes, depth, history, instruments and research data |
 | `read:account` | Orders, trades, positions, holdings, funds |
 | `write:orders` | Place, modify, cancel, and close trading actions |
+| `read:runs` | Runs, whether they are trading, their health, ledgers with profit and loss, audit trails, and the release deployed |
+| `write:runs` | Start and pause Runs in the Sandbox |
 
-`write:orders` is advertised only when `MCP_OAUTH_WRITE_SCOPE_ENABLED=True`. Consent can require a fresh TOTP verification. Dynamic clients can require admin approval through `MCP_OAUTH_REQUIRE_APPROVAL`.
+The write scopes are advertised only when `MCP_OAUTH_WRITE_SCOPE_ENABLED=True`. Consent can require a fresh TOTP verification. Dynamic clients can require admin approval through `MCP_OAUTH_REQUIRE_APPROVAL`.
 
 ## Remote Request Flow
 
@@ -67,7 +69,7 @@ The admin surface provides OAuth client review, MCP settings/audit data, and a k
 - Never grant a requested scope that was not advertised and enabled.
 - Require redirect URI exactness and PKCE for public clients.
 - Keep local app authentication and OAuth client authentication separate.
-- Keep order tools behind `write:orders`; read tokens cannot execute trades.
+- Keep order tools behind `write:orders` and Run control behind `write:runs`; read tokens cannot execute trades.
 - Treat the self-hosted server and static broker-IP controls as additional deployment boundaries, not substitutes for OAuth checks.
 
 ## Key Files

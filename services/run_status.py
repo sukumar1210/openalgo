@@ -1,8 +1,9 @@
 """What an algo-trading runtime says about its own health, read from the file it writes.
 
-algo-trading writes ``paper_data/runs_status/<ALGO_PAPER_RUN>.json`` as its
-session's stage changes and once more when the session ends, replacing the
-file whole (``os.replace``). The contract (fields, limits, what each condition
+algo-trading writes ``runs_status/<ALGO_PAPER_RUN>.json`` as its session's stage
+changes and once more when the session ends, replacing the file whole
+(``os.replace``): in the strategy's own state directory for a strategy in a Run,
+else in ``paper_data``. The contract (fields, limits, what each condition
 shows) is in docs/design/63-runs/README.md, "Runtime status".
 
 A runtime is never healthy by default. Anything this module cannot vouch for
@@ -18,25 +19,31 @@ raises: the Runs pages read every member's file on each refresh.
 """
 
 import json
+import logging
 import os
 import re
 import stat
+import threading
+import time
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from utils.logging import get_logger
-from utils.thread_safe_cache import LockedTTLCache
-
-logger = get_logger(__name__)
+#: The standard library's, which is what utils.logging.get_logger returns here.
+#: The stdio MCP server loads this file into a process of its own, and importing
+#: utils.logging there would rewrite the running app's log/errors.jsonl. So this
+#: module imports nothing of the app's.
+logger = logging.getLogger("services.run_status")
 
 IST = ZoneInfo("Asia/Kolkata")
 
-#: Relative to the working directory: /app/paper_data/runs_status in the
-#: container, where algo-trading's paper_data is mounted; absent on a
-#: development checkout, where every runtime then reads as unknown.
-STATUS_DIR = Path("paper_data") / "runs_status"
+DIRECTORY_NAME = "runs_status"
+#: The shared one, relative to the working directory: /app/paper_data/runs_status
+#: in the container, where algo-trading's paper_data is mounted; absent on a
+#: development checkout, where every runtime without its own reads as unknown.
+STATUS_DIR = Path("paper_data") / DIRECTORY_NAME
 #: The ledger names a status file may have, checked before any path is built.
 NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 #: A status file is a few hundred bytes; anything larger is not one.
@@ -83,6 +90,14 @@ UNKNOWN_TEXT = {
     Reason.OVER_LONG: "Unknown: the status file claims to be valid for more than a week",
 }
 
+
+class Source(StrEnum):
+    """Which directory a strategy's report was read from."""
+
+    OWN = "own"
+    SHARED = "shared"
+
+
 #: The runtime's own verdict, as the file spells it. "unknown" is never one.
 HEALTH = {"ok": State.HEALTHY, "warning": State.WARNING, "fault": State.FAULT}
 #: A Run row shows the worst of its members' states, in this order.
@@ -103,18 +118,74 @@ REQUIRED = {
 _HIDDEN = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x1f\x7f-\x9f‪-‮⁦-⁩]")
 _SPACES = re.compile(r"\s+")
 
-#: Each (name, reason) is warned about once an hour, not on every refresh.
-_WARNED = LockedTTLCache(maxsize=256, ttl=3600)
+#: Each (name, reason) is warned about once an hour, not on every refresh. One
+#: entry for each, so it stays as small as the list of ledgers.
+WARN_AGAIN_SECONDS = 3600
+_warned_at: dict[tuple[str, Reason], float] = {}
+_warned_lock = threading.Lock()
 #: Causes that are expected and say nothing about a fault.
 _QUIET = {Reason.REPORTED, Reason.ABSENT, Reason.LATE}
 
 
-def read(name: str, now: datetime) -> dict:
+def read_strategy(
+    name: str | None, now: datetime, state_dir: Path, shared: Path | None = None
+) -> dict:
+    """The status of a strategy in a Run, and where it was read from.
+
+    Its own directory first. The shared one is asked only when there is no file
+    in its own, for a strategy whose algo-trading release still writes there. A
+    directory of its own that cannot be read, or a file in it that cannot be
+    vouched for, reads as unknown and is never a reason to look elsewhere.
+
+    Args:
+        name: Its ledger name, or None when it keeps its script's own. Its
+            directory is its alone, so the newest file there is then its report.
+        now: The current time, with its offset.
+        state_dir: Its own state directory, whether or not it is there yet.
+        shared: The shared directory. STATUS_DIR when omitted.
+
+    Returns:
+        What ``read`` returns, with ``source``: a Source, or None with no report.
+    """
+    try:
+        ledger = name or newest_name(state_dir)
+    except OSError as error:
+        return {**_unknown(state_dir.name, Reason.UNREADABLE, str(error)), "source": Source.OWN}
+    if ledger is None:
+        return {**_unknown(ledger, Reason.ABSENT), "source": None}
+    answer = read(ledger, now, state_dir / DIRECTORY_NAME)
+    if answer["reason"] is not Reason.ABSENT:
+        return {**answer, "source": Source.OWN}
+    answer = read(ledger, now, shared)
+    found = answer["reason"] is not Reason.ABSENT
+    return {**answer, "source": Source.SHARED if found else None}
+
+
+def newest_name(state_dir: Path) -> str | None:
+    """The ledger name of the newest report in a strategy's own directory, or None without one.
+
+    Of two written at the same moment, the later by name. Raises OSError when
+    the directory is there and cannot be listed.
+    """
+    try:
+        files = list((state_dir / DIRECTORY_NAME).iterdir())
+    except FileNotFoundError:
+        return None
+    written = []
+    for file in files:
+        if file.suffix == ".json":
+            with suppress(FileNotFoundError):  # a link to nothing is no report
+                written.append((file.stat().st_mtime_ns, file.stem))
+    return max(written)[1] if written else None
+
+
+def read(name: str, now: datetime, directory: Path | None = None) -> dict:
     """The status a runtime last reported, as its Run pages show it.
 
     Args:
         name: The runtime's ledger name (its ``ALGO_PAPER_RUN``).
         now: The current time, with its offset. The reader never reads the clock.
+        directory: Where its file is. The shared STATUS_DIR when omitted.
 
     Returns:
         ``{"state", "reason", "message", "as_of"}``: one of the four states, why
@@ -125,7 +196,7 @@ def read(name: str, now: datetime) -> dict:
         raise ValueError("now must carry its offset")
     if not isinstance(name, str) or not NAME.fullmatch(name):
         return _unknown(name, Reason.MALFORMED, "not a ledger name")
-    path = STATUS_DIR / f"{name}.json"
+    path = (directory or STATUS_DIR) / f"{name}.json"
     try:
         raw = _read_regular(path)
     except FileNotFoundError:
@@ -234,10 +305,12 @@ def _answer(state: State, reason: Reason, message: str, as_of: str | None = None
 
 def _unknown(name, reason: Reason, detail: str = "") -> dict:
     if reason not in _QUIET:
-        key = (str(name)[:64], reason)
-        with _WARNED.lock:
-            first = key not in _WARNED
-            _WARNED[key] = True
-        if first:
+        key, seconds = (str(name)[:64], reason), time.monotonic()
+        due = False
+        with _warned_lock:
+            if seconds - _warned_at.get(key, -WARN_AGAIN_SECONDS) >= WARN_AGAIN_SECONDS:
+                _warned_at[key] = seconds
+                due = True
+        if due:
             logger.warning("Run status %s reads unknown: %s (%s)", key[0], reason, detail)
     return _answer(State.UNKNOWN, reason, UNKNOWN_TEXT[reason])

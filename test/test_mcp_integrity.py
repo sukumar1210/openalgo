@@ -75,15 +75,17 @@ _ensure_sdk_openalgo()
 from utils.mcp_tool_registry import (  # noqa: E402
     SCOPE_READ_ACCOUNT,
     SCOPE_READ_MARKET,
+    SCOPE_READ_RUNS,
     SCOPE_WRITE_ORDERS,
     TOOL_SCOPES,
+    WRITE_SCOPES,
     _load_mcpserver_module,
     get_tool_callable,
     list_tools_for_scopes,
     registered_tool_names,
 )
 
-READ_SCOPES = {SCOPE_READ_MARKET, SCOPE_READ_ACCOUNT}
+READ_SCOPES = {SCOPE_READ_MARKET, SCOPE_READ_ACCOUNT, SCOPE_READ_RUNS}
 
 # Tools that change something but are deliberately not write-scoped.
 # Keep this list at zero-or-one entries and justify every addition —
@@ -196,7 +198,7 @@ def test_every_tool_has_annotations(fastmcp_tools):
         assert tool.annotations.readOnlyHint is not None, f"{name} has no readOnlyHint"
 
 
-def test_write_tools_require_the_write_scope(server):
+def test_write_tools_require_a_write_scope(server):
     """The check that actually matters: a write tool filed under a read
     scope would be callable with a read-only OAuth token.
 
@@ -210,19 +212,19 @@ def test_write_tools_require_the_write_scope(server):
         name
         for name, meta in server.TOOL_META.items()
         if not meta.read_only
-        and TOOL_SCOPES.get(name) != SCOPE_WRITE_ORDERS
+        and TOOL_SCOPES.get(name) not in WRITE_SCOPES
         and name not in WRITE_SCOPE_EXCEPTIONS
     ]
-    assert not offenders, f"tools annotated as writes but not scoped write:orders: {offenders}"
+    assert not offenders, f"tools annotated as writes but without a write scope: {offenders}"
 
 
-def test_read_tools_do_not_require_the_write_scope(server):
+def test_read_tools_do_not_require_a_write_scope(server):
     offenders = [
         name
         for name, meta in server.TOOL_META.items()
-        if meta.read_only and TOOL_SCOPES.get(name) == SCOPE_WRITE_ORDERS
+        if meta.read_only and TOOL_SCOPES.get(name) in WRITE_SCOPES
     ]
-    assert not offenders, f"tools annotated read-only but scoped write:orders: {offenders}"
+    assert not offenders, f"tools annotated read-only but with a write scope: {offenders}"
 
 
 def test_annotations_agree_with_read_only_flag(server, fastmcp_tools):
@@ -414,6 +416,30 @@ def test_analyzer_toggle_timeout_points_at_analyzer_status(server):
     assert err["verify_with"] == "analyzer_status"
 
 
+@pytest.mark.parametrize("mode", [True, False])
+def test_analyzer_toggle_is_disabled_and_reaches_nothing(server, monkeypatch, mode):
+    """The operator disabled it: a wrong call switches simulated orders to live.
+    Called as the HTTP dispatcher calls it, and it stays registered so a client is
+    told why."""
+
+    class RecordsEveryCall:
+        def __getattr__(self, name):
+            calls.append(name)
+            return lambda *args, **kwargs: {"status": "success"}
+
+    calls: list[str] = []
+    monkeypatch.setattr(server, "client", RecordsEveryCall())
+
+    out = json.loads(get_tool_callable("analyzer_toggle")(mode=mode))
+
+    assert calls == [], "analyzer_toggle reached the OpenAlgo client"
+    err = out[server.DATA_KEY]["error"]
+    assert err["error_type"] == "disabled"
+    assert "manually disabled by the operator" in err["message"]
+    assert "OpenAlgo UI" in err["message"]
+    assert server.TOOL_META["analyzer_toggle"].registered
+
+
 def test_no_tool_returns_a_bare_error_string():
     """Every failure path must go through _error/_fail.
 
@@ -500,10 +526,11 @@ def test_read_only_mode_drops_every_write_tool():
         "'writes': [n for n, x in m.TOOL_META.items() if x.registered and not x.read_only]}))",
     )
     assert out["writes"] == []
-    for name in ("place_order", "cancel_all_orders", "analyzer_toggle", "send_telegram_alert"):
+    dropped = ("place_order", "cancel_all_orders", "analyzer_toggle", "send_telegram_alert")
+    for name in (*dropped, "run_start", "run_pause"):
         assert name not in out["registered"], f"{name} survived read-only mode"
-    assert "get_quote" in out["registered"]
-    assert "get_order_book" in out["registered"]
+    for name in ("get_quote", "get_order_book", "runs_list", "run_get", "runs_status", "run_ledger"):
+        assert name in out["registered"], f"{name} was dropped by read-only mode"
 
 
 def test_toolset_filter_narrows_registration():

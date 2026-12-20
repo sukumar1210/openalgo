@@ -24,26 +24,14 @@ QUOTE = {
 
 
 @pytest.fixture
-def sandbox(research_db, monkeypatch):
+def sandbox(research_db, reliance, monkeypatch):
     import database.auth_db as auth_db
     from database.sandbox_db import SandboxOrders
     from database.sandbox_db import db_session as sandbox_session
     from database.sandbox_db import init_db as init_sandbox
-    from database.symbol import SymToken, init_db
-    from database.symbol import db_session as symbol_session
     from sandbox.execution_engine import ExecutionEngine
 
-    init_db()
     init_sandbox()
-    if SymToken.query.filter_by(symbol="RELIANCE", exchange="NSE").first() is None:
-        symbol_session.add(
-            SymToken(
-                symbol="RELIANCE", brsymbol="RELIANCE-EQ", name="RELIANCE INDUSTRIES",
-                exchange="NSE", brexchange="NSE", token="2885", lotsize=1,
-                instrumenttype="EQ", tick_size=0.05,
-            )
-        )  # fmt: skip
-        symbol_session.commit()
     monkeypatch.setattr(auth_db, "verify_api_key", {"key-a": "trader", "key-b": "other"}.get)
     monkeypatch.setattr(ExecutionEngine, "_fetch_quote", lambda self, s, e: dict(QUOTE))
     # The sandbox refuses new MIS orders after its square-off time by the real

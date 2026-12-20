@@ -1448,6 +1448,9 @@ def load_and_check_env_variables() -> None:
         "WEBHOOK_RATE_LIMIT",
         "STRATEGY_RATE_LIMIT",
     ]
+    # An .env written before this one existed runs on its default.
+    if os.getenv("RUN_CHANGE_RATE_LIMIT") is not None:
+        rate_limit_vars.append("RUN_CHANGE_RATE_LIMIT")
     # Single: "10 per second"
     # Compound (Flask-Limiter syntax): "10 per second;40 per minute"
     single_limit = r"\d+\s+per\s+(second|minute|hour|day)"

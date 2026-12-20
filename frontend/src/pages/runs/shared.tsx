@@ -340,5 +340,14 @@ const HEALTH_TONE: Record<string, string> = {
 /** A launcher's Health as its status file says it; nothing for a plain script. */
 export function Health({ status }: { status: RuntimeStatus | null | undefined }) {
   if (!status) return <span className="text-muted-foreground">-</span>
-  return <span className={HEALTH_TONE[status.state] ?? ''}>{status.message}</span>
+  return (
+    <span className={HEALTH_TONE[status.state] ?? ''}>
+      {status.message}
+      {status.source === 'shared' && (
+        <span className="block text-muted-foreground">
+          From the older shared status folder: this strategy has no report of its own.
+        </span>
+      )}
+    </span>
+  )
 }
