@@ -58,6 +58,8 @@ def app(world, chat, monkeypatch, tmp_path):
 
     flask_app = Flask(__name__)
     flask_app.config.update(TESTING=True, RATELIMIT_ENABLED=False)
+    # init_app switches the process's one limiter off. This puts it back, or every later test has none.
+    monkeypatch.setattr(limiter, "enabled", limiter.enabled)
     limiter.init_app(flask_app)
     runs._changes.storage.reset()
     runs._told.clear()
