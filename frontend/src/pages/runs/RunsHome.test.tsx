@@ -134,7 +134,19 @@ const RUNS = [
       execution: 'direct',
       mode: 'isolated',
       capital: 500000,
-      members: [{ label: 'RES-1' }],
+      members: [
+        {
+          label: 'RES-1',
+          seat: 's1',
+          runtime_status: {
+            state: 'warning',
+            reason: 'reported',
+            message: 'Warning since 09:16: the entry was late.',
+            as_of: '2026-12-09T09:20:00+05:30',
+            source: 'own',
+          },
+        },
+      ],
     },
     days: [{ trade_date: '2026-12-08' }],
     today: { date: '2026-12-09', opened: true, seats: [], members: [] },
@@ -260,7 +272,8 @@ describe('RunsHome', { timeout: 15_000 }, () => {
     expect(cells).toContain('₹5,00,000.00') // initial capital
     expect(cells).toContain('₹5,12,345.00') // current capital
     expect(cells).toContain('2') // open positions
-    expect(cells).toContain('Warning')
+    // Its own words: the state alone does not say what is wrong.
+    expect(cells).toContain('Warning since 09:16: the entry was late.')
   })
 
   it('shows strategy accounts under their own heading, and offers none to open', async () => {

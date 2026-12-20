@@ -23,6 +23,8 @@ export interface RuntimeStatus {
   reason: string
   message: string
   as_of: string | null
+  /** Where it was read: the strategy's own folder, or the older shared one. */
+  source?: 'own' | 'shared' | null
 }
 
 export interface RunMember {

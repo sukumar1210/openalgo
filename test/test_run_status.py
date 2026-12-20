@@ -19,7 +19,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from services import run_status  # noqa: E402
-from services.run_status import Reason, State  # noqa: E402
+from services.run_status import Reason, Source, State  # noqa: E402
 
 IST = ZoneInfo("Asia/Kolkata")
 #: Tuesday 8 Dec 2026, 10:16 IST.
@@ -379,3 +379,45 @@ def test_now_without_an_offset_is_a_caller_error(status_dir):
 )
 def test_worst(states, expected):
     assert run_status.worst(states) == expected
+
+
+# --------------------------------------------------------------------------- #
+# A strategy in a Run: its own directory, then the shared one
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture()
+def state_dir(status_dir, tmp_path_factory):
+    """A strategy's own state directory, with an old healthy report of its name in the shared one."""
+    _write(status_dir, _live(message="An older report."))
+    own = tmp_path_factory.mktemp("mbr_1")
+    (own / "runs_status").mkdir()
+    return own
+
+
+def test_a_strategys_own_report_comes_before_the_shared_one(state_dir):
+    _write(state_dir / "runs_status", _live(health="warning", message="The entry was late."))
+    for name in ("res1", None):  # None: a launcher that keeps its script's own ledger name
+        answer = run_status.read_strategy(name, NOW, state_dir)
+        assert (answer["state"], answer["source"]) == (State.WARNING, Source.OWN)
+        assert answer["message"].endswith("The entry was late.")
+
+
+@pytest.mark.parametrize("own", ["{cut", _live(valid_until="soon"), _live(run="res2")])
+def test_an_own_report_that_cannot_be_vouched_for_is_unknown_not_the_shared_ones(state_dir, own):
+    _write(state_dir / "runs_status", own)
+    answer = run_status.read_strategy("res1", NOW, state_dir)
+    assert (answer["state"], answer["source"]) == (State.UNKNOWN, Source.OWN)
+
+
+def test_the_shared_report_is_used_only_without_one_of_its_own_and_is_named(state_dir):
+    for where in (state_dir, state_dir / "nowhere", None):
+        answer = run_status.read_strategy("res1", NOW, where)
+        assert (answer["state"], answer["source"]) == (State.HEALTHY, Source.SHARED)
+
+
+def test_no_report_anywhere_is_unknown(state_dir):
+    for name in ("res9", None):
+        answer = run_status.read_strategy(name, NOW, state_dir)
+        assert (answer["state"], answer["reason"]) == (State.UNKNOWN, Reason.ABSENT)
+        assert answer["source"] is None
