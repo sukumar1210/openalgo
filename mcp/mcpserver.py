@@ -1,7 +1,9 @@
 import functools
 import json
 import os
+import re
 import sys
+from contextvars import ContextVar
 from datetime import date, timedelta
 from typing import Any
 
@@ -133,7 +135,7 @@ def _to_json(payload: Any) -> str:
 #     order" before asking the user to approve the call.
 #   * Toolset membership, so an operator can boot a narrower server
 #     (OPENALGO_MCP_TOOLSETS / OPENALGO_MCP_READ_ONLY) instead of
-#     exposing all 49 tools to every client.
+#     exposing all 53 tools to every client.
 #   * Output risk, which selects the trust-boundary warning wrapped
 #     around the response.
 #
@@ -189,7 +191,7 @@ TRUST_ENVELOPE_ENABLED = _env_flag("OPENALGO_MCP_TRUST_ENVELOPE", "1")
 # rather than fatal — a typo must not silently disable order placement
 # without the operator noticing at boot, so it is recorded in
 # UNKNOWN_TOOLSETS for the HTTP transport to log.
-ALL_TOOLSETS = ("orders", "account", "marketdata", "research", "utility")
+ALL_TOOLSETS = ("orders", "account", "marketdata", "research", "utility", "runs")
 _requested_toolsets = {
     t.strip().lower()
     for t in os.environ.get("OPENALGO_MCP_TOOLSETS", "").split(",")
@@ -2563,6 +2565,148 @@ def correlation_beta(
         )
     except Exception as e:
         return _fail("calculating correlation/beta", e)
+
+
+# ============================================================
+# RUNS — strategies trading together in the Sandbox
+# ============================================================
+# State, start and pause. Stop (which ends a Run for good) and the Kill
+# switch (which closes everything it holds) are not offered, and neither
+# is creating, editing or deleting a Run: /api/v1/runs has no such route.
+
+_RUN_STATE_TOOL = "run_get"
+
+#: The hosted client making this call, set by blueprints/mcp_http.py. Over stdio
+#: the session itself says who is connected.
+HTTP_CLIENT_NAME: ContextVar[str | None] = ContextVar("http_client_name", default=None)
+#: The longest caller /api/v1/runs accepts.
+_CALLER_MAX = 40
+
+
+def _caller() -> str:
+    """What is asking, for the operator's message: "MCP client <name>", or just "MCP".
+
+    A client picks its own name, so only plain letters, digits and hyphens are kept:
+    nothing that could format that message, start a line of it or make a link.
+    """
+    name = HTTP_CLIENT_NAME.get()
+    if name is None:
+        try:
+            name = mcp.get_context().session.client_params.clientInfo.name
+        except (AttributeError, ValueError):  # no session, or one that did not say
+            name = ""
+    name = " ".join(re.sub(r"[^A-Za-z0-9-]", " ", name).split())
+    return f"MCP client {name}"[:_CALLER_MAX].strip() if name else "MCP"
+
+
+def _runs_request(path: str, action: str, *, write: bool = False, **body: Any) -> str:
+    """POST to /api/v1/runs/<path>; its data as JSON, or its refusal as a tool error.
+
+    Through the SDK's pooled client, since the SDK has no method for Runs.
+
+    Args:
+        path: The route under /api/v1/runs/, empty for the list.
+        action: Present participle for the error messages, e.g. "starting the Run".
+        write: True when the call may have changed the Run. An answer that does not
+            say how it went then tells the model to read the Run before retrying.
+        **body: The request's fields besides the key.
+    """
+    try:
+        response = client.client.post(
+            f"{client.base_url}runs/{path}", json={"apikey": client.api_key, **body}
+        )
+    except Exception as e:
+        return _fail(action, e, write=write, verify_with=_RUN_STATE_TOOL)
+    try:
+        answer = response.json()
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        answer = {}
+    if answer.get("status") == "success":
+        return json.dumps(answer["data"], indent=2, default=str)
+
+    # Every refusal names its type; an answer without one did not come from the Runs API.
+    error_type = answer.get("error_type", "unavailable")
+    message = answer.get("message") or f"OpenAlgo gave no usable answer while {action}."
+    if write and error_type == "unavailable":
+        return _error(
+            message,
+            error_type=error_type,
+            retry_safe=False,
+            verify_first=True,
+            verify_with=_RUN_STATE_TOOL,
+        )
+    return _error(message, error_type=error_type)
+
+
+@openalgo_tool('runs', title="List Runs")
+def runs_list() -> str:
+    """
+    List the Runs: strategies trading together in the Sandbox with their own capital.
+
+    Returns:
+        JSON list of {id, name, state}. state is draft, active (trading), paused or
+        stopped. An error with error_type 'unavailable' means the state is not known,
+        not that there are no Runs.
+    """
+    return _runs_request("", "listing the Runs")
+
+
+@openalgo_tool('runs', title="Get Run State")
+def run_get(run_id: int) -> str:
+    """
+    Get one Run's state, and the state of each of its strategies.
+
+    Args:
+        run_id: The Run's id, from runs_list
+
+    Returns:
+        JSON with id, name, state (draft, active, paused or stopped), execution, and
+        strategies: label, and for a direct Run also state (running, waiting, stopped,
+        error or not_let_in) with a message saying why. An error with error_type
+        'unavailable' means the state is not known, not that the Run is stopped.
+    """
+    return _runs_request("state", "reading the Run", run_id=run_id)
+
+
+@openalgo_tool('runs', title="Start Run", write=True)
+def run_start(run_id: int) -> str:
+    """
+    Start a Run trading in the Sandbox, or resume a paused one.
+
+    The operator is sent a message. A Run that is already trading is refused with
+    error_type 'unchanged', and one that has stopped cannot be started again.
+
+    Args:
+        run_id: The Run's id, from runs_list
+
+    Returns:
+        JSON with the Run's state after the start, and notification: whether the
+        operator's message was sent. If there is a warning, tell the user: the Run
+        was started but the operator was not told.
+    """
+    return _runs_request("start", "starting the Run", write=True, run_id=run_id, source=_caller())
+
+
+@openalgo_tool('runs', title="Pause Run", write=True)
+def run_pause(run_id: int) -> str:
+    """
+    Pause a trading Run. Its strategies stop; what its accounts hold stays until the
+    square-off.
+
+    The operator is sent a message. A Run that is not trading is refused with
+    error_type 'unchanged'.
+
+    Args:
+        run_id: The Run's id, from runs_list
+
+    Returns:
+        JSON with the Run's state after the pause; did_not_stop, the strategies still
+        running (pause the Run again to ask them again); and notification: whether the
+        operator's message was sent. If there is a warning, tell the user.
+    """
+    return _runs_request("pause", "pausing the Run", write=True, run_id=run_id, source=_caller())
 
 
 _finalize_registry()

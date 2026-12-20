@@ -126,8 +126,8 @@ envelope on.
 
 | Variable | Default | Description |
 |---|---|---|
-| `OPENALGO_MCP_READ_ONLY` | `0` | `1` drops every tool that can change broker state or send anything outward. The server then advertises 37 read-only tools and refuses the rest, even if a client asks for them by name. |
-| `OPENALGO_MCP_TOOLSETS` | all | Comma-separated subset of `orders`, `account`, `marketdata`, `research`, `utility`. Unknown names are ignored and logged. |
+| `OPENALGO_MCP_READ_ONLY` | `0` | `1` drops every tool that can change broker state or send anything outward. The server then advertises 39 read-only tools and refuses the rest, even if a client asks for them by name. |
+| `OPENALGO_MCP_TOOLSETS` | all | Comma-separated subset of `orders`, `account`, `marketdata`, `research`, `utility`, `runs`. Unknown names are ignored and logged. |
 | `OPENALGO_MCP_TRUST_ENVELOPE` | `1` | `0` returns bare tool payloads instead of the trust-boundary envelope described below. |
 
 Both filters apply to the stdio and HTTP transports, so a read-only stdio
@@ -265,6 +265,21 @@ The MCP server provides the following categories of tools:
 - `get_market_depth` - Get order book depth
 - `get_historical_data` - Retrieve historical price data
 - `get_option_chain` - Get option chain with real-time quotes for all strikes
+
+### Runs
+Runs are strategies trading together in the Sandbox with their own capital.
+- `runs_list` - List the Runs: id, name and state (draft, active, paused or stopped)
+- `run_get` - Get one Run's state and each of its strategies' states
+- `run_start` - Start a Run, or resume a paused one
+- `run_pause` - Pause a trading Run
+
+Every start and pause sends the operator a WhatsApp message, and the tool's
+answer says whether it went out. One Run can be started 3 times a minute and 10
+an hour, and paused as often (`RUN_CHANGE_RATE_LIMIT`); past that the call is
+refused as `rate_limited`. Stopping a Run for good and the Kill switch are not
+offered over MCP. Over the hosted (HTTP) transport the first two need
+the `read:runs` scope and the last two `write:runs`; `OPENALGO_MCP_READ_ONLY=1`
+drops the last two on either transport.
 
 ### Instrument Search
 - `search_instruments` - Search for trading instruments

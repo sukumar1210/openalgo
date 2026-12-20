@@ -44,8 +44,10 @@ Authorization-code grants require a registered redirect URI and PKCE verificatio
 | `read:market` | Market data and research tools |
 | `read:account` | Orders, trades, positions, holdings, and funds reads |
 | `write:orders` | Place, modify, cancel, and close actions |
+| `read:runs` | Runs and whether they are trading |
+| `write:runs` | Start and pause Runs in the Sandbox |
 
-The dispatcher must reject a tool call when the token lacks the tool's registered scope. `write:orders` is controlled by `MCP_OAUTH_WRITE_SCOPE_ENABLED`; client approval is controlled by `MCP_OAUTH_REQUIRE_APPROVAL`.
+The dispatcher must reject a tool call when the token lacks the tool's registered scope. The write scopes are controlled by `MCP_OAUTH_WRITE_SCOPE_ENABLED`; client approval is controlled by `MCP_OAUTH_REQUIRE_APPROVAL`.
 
 Current sample defaults are significant: Remote MCP itself is off, but if enabled the sample has write scope enabled and approval disabled. Operators requiring a stricter posture must set `MCP_OAUTH_WRITE_SCOPE_ENABLED=False` and `MCP_OAUTH_REQUIRE_APPROVAL=True` before exposure.
 

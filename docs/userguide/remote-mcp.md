@@ -101,7 +101,7 @@ Expand **Advanced OAuth settings** → **Registration method** → `Dynamic Clie
 
 The notice _"CIMD is unavailable…"_ is expected — OpenAlgo advertises DCR. DCR is the right pick.
 
-Default scopes ChatGPT requests are `read:market read:account`. Add `write:orders` only if you've turned `MCP_OAUTH_WRITE_SCOPE_ENABLED=True` on the server **and** you want this connector to place orders.
+Default scopes ChatGPT requests are `read:market read:account`. Add `write:orders` only if you've turned `MCP_OAUTH_WRITE_SCOPE_ENABLED=True` on the server **and** you want this connector to place orders. `read:runs` lets it see your Runs, and `write:runs`, behind the same switch, lets it start and pause them in the Sandbox.
 
 **Step 4 — Acknowledge and create**
 
@@ -285,14 +285,14 @@ All keys live in `.env` (native) or the bind-mounted `.env` (Docker). Native ins
 | `MCP_HTTP_ENABLED`              | `False`                                 | Master switch                                    |
 | `MCP_PUBLIC_URL`                | empty; required when enabled            | Public HTTPS origin advertised in OAuth metadata |
 | `MCP_OAUTH_REQUIRE_APPROVAL`    | `False`                                 | New clients require admin approval when enabled  |
-| `MCP_OAUTH_WRITE_SCOPE_ENABLED` | `True`                                  | Whether `write:orders` is grantable at all       |
+| `MCP_OAUTH_WRITE_SCOPE_ENABLED` | `True`                                  | Whether `write:orders` and `write:runs` are grantable at all |
 | `MCP_HTTP_CORS_ORIGINS`         | `https://claude.ai,https://chatgpt.com` | Browser allowlist                                |
 | `MCP_HTTP_IP_ALLOWLIST`         | empty                                   | Optional IP / CIDR allowlist on `/mcp`           |
 | `MCP_OAUTH_ACCESS_TTL`          | `900`                                   | Access-token TTL in seconds (max 3600)           |
 | `MCP_OAUTH_REFRESH_TTL`         | `2592000`                               | Refresh-token TTL in seconds (30 days)           |
 | `MCP_OAUTH_CODE_TTL`            | `60`                                    | Authorization-code TTL (max 300)                 |
 | `MCP_RATE_LIMIT_READ`           | `60 per minute`                         | Per-token cap for read scopes                    |
-| `MCP_RATE_LIMIT_WRITE`          | `50 per minute`                         | Per-token cap for `write:orders`                 |
+| `MCP_RATE_LIMIT_WRITE`          | `50 per minute`                         | Per-token cap for each write scope               |
 | `MCP_LOOPBACK_URL`              | inherits `HOST_SERVER`                  | Override only for unusual topologies             |
 | `MCP_OAUTH_KEYS_DIR`            | `keys`                                  | Directory for RS256 signing keys                 |
 
@@ -303,7 +303,7 @@ All keys live in `.env` (native) or the bind-mounted `.env` (Docker). Native ins
 The defenses, in plain order:
 
 1. **Optional approval gate** — with `MCP_OAUTH_REQUIRE_APPROVAL=True`, clients cannot complete OAuth until you approve them at `/admin/remote-mcp`
-2. **Scope gate** — `write:orders` is invisible in OAuth discovery when `MCP_OAUTH_WRITE_SCOPE_ENABLED=False`
+2. **Scope gate** — `write:orders` and `write:runs` are invisible in OAuth discovery when `MCP_OAUTH_WRITE_SCOPE_ENABLED=False`
 3. **Short access tokens** — 15-minute TTL caps the damage window if a token is stolen
 4. **Rate limits** — per-token, separately for reads and writes
 5. **PKCE + JWT** — S256-only PKCE, exact redirect\_uri matching, signed access JWTs, and rotating refresh tokens

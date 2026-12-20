@@ -36,6 +36,30 @@ fix, live in [docs/releases](releases/).
 - **For developers:** `DELETE /runs/api/runs/<id>` now answers
   `{"id", "name", "deleted": true}`.
 
+### Runs: an assistant can read, start and pause them over MCP (fork)
+
+- **New: four MCP tools.** `runs_list` and `run_get` read the Runs' states;
+  `run_start` and `run_pause` start and pause one. The same four are at
+  `POST /api/v1/runs` for any program holding your API key.
+- **You are told.** Every start and pause made this way sends you a WhatsApp
+  message naming the Run, the action, who asked and the result. If it cannot be
+  sent, the change stands and the answer says the message did not go out. A start
+  or pause that failed part of the way is told as CRITICAL, with the Run's state
+  as it is now.
+- **A loop cannot flood your WhatsApp.** One Run can be started 3 times a minute
+  and 10 an hour, and paused as often, this way; past that the call is refused
+  and nothing is done. Change it with `RUN_CHANGE_RATE_LIMIT` in `.env`. The Runs
+  page has no such limit.
+- **Not offered, on purpose:** stopping a Run for good, the Kill switch, and
+  creating, editing or deleting a Run. Use the Runs page.
+- **Hosted MCP clients** (ChatGPT, Claude on the web) need the new scopes
+  `read:runs` and `write:runs`. Connect the client again to grant them.
+  `MCP_OAUTH_WRITE_SCOPE_ENABLED` and MCP 2FA now cover `write:runs` as well as
+  `write:orders`, and `OPENALGO_MCP_READ_ONLY=1` drops the start and pause tools.
+- **Refused in words, not quietly accepted:** starting a Run already trading and
+  pausing one that is not. A state that could not be read is an error saying so,
+  never an empty list or a Run shown as stopped.
+
 ### Python Strategies: a strategy can no longer be given a Sandbox account of its own (fork)
 
 - **Now refused:** a request to open a strategy's own Sandbox account

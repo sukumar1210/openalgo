@@ -66,6 +66,8 @@ const SCOPE_FILTERS = [
   { value: 'read:market', label: 'read:market' },
   { value: 'read:account', label: 'read:account' },
   { value: 'write:orders', label: 'write:orders' },
+  { value: 'read:runs', label: 'read:runs' },
+  { value: 'write:runs', label: 'write:runs' },
 ]
 
 const OUTCOME_FILTERS = [
@@ -482,10 +484,13 @@ export default function RemoteMcp() {
 
               <div className="flex items-start justify-between gap-4 py-2">
                 <div>
-                  <div className="text-sm font-medium">Allow order placement (write:orders)</div>
+                  <div className="text-sm font-medium">
+                    Allow orders and Run control (write:orders, write:runs)
+                  </div>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    When ON, AI clients can place / modify / cancel orders via MCP. Turn OFF for
-                    read-only access (quotes, holdings, positions, market data only).
+                    When ON, AI clients can place / modify / cancel orders and start / pause Runs
+                    via MCP. Turn OFF for read-only access (quotes, holdings, positions, Run state,
+                    market data only).
                   </p>
                 </div>
                 <Switch
