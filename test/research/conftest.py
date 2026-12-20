@@ -30,6 +30,28 @@ def research_db(tmp_path, monkeypatch):
     module.engine.dispose()
 
 
+@pytest.fixture
+def reliance():
+    """RELIANCE on NSE in the symbol master, which an order is refused without.
+
+    The test database outlives a run, so without this a test passes where some
+    other suite has left the symbol behind and fails in a fresh checkout.
+    """
+    from database.symbol import SymToken, init_db
+    from database.symbol import db_session as symbol_session
+
+    init_db()
+    if SymToken.query.filter_by(symbol="RELIANCE", exchange="NSE").first() is None:
+        symbol_session.add(
+            SymToken(
+                symbol="RELIANCE", brsymbol="RELIANCE-EQ", name="RELIANCE INDUSTRIES",
+                exchange="NSE", brexchange="NSE", token="2885", lotsize=1,
+                instrumenttype="EQ", tick_size=0.05,
+            )
+        )  # fmt: skip
+        symbol_session.commit()
+
+
 def _config(name, start="09:20"):
     return {
         "name": name,
@@ -103,7 +125,7 @@ class RecordedHost:
 
 
 @pytest.fixture
-def world(research_db, tmp_path, monkeypatch):
+def world(research_db, reliance, tmp_path, monkeypatch):
     """A research database, two scripts at /python, and a recorded host."""
     import blueprints.python_strategy as host_module
     import services.research_hosted_service as hosted
