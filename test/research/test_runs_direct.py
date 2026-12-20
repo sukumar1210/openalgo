@@ -6,7 +6,7 @@ Everything else is real: the research database and the Sandbox accounts.
 """
 
 import json
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import text
@@ -695,28 +695,57 @@ def test_each_member_state_with_its_sentence(world, monkeypatch):
     )
 
 
-def test_a_launcher_member_shows_the_health_it_reports(world, monkeypatch):
-    from services import run_status
+def _report(world, monkeypatch, label, name, health, message="Said."):
+    """What ``label`` writes of itself, in the state directory the host gave it."""
+    import blueprints.python_strategy as host
+    from services import run_service
+
+    states = world.scripts.parent / "state"
+    monkeypatch.setattr(host, "SOURCE_STATE_DIR", states)
+    host_id = next(sid for sid, entry in _entries(world).values() if entry["name"] == label)
+    file = states / host_id / "runs_status" / f"{name}.json"
+    file.parent.mkdir(parents=True)
+    now = run_service.datetime.now(run_service.IST)  # the test's clock
+    report = {
+        "schema": 1,
+        "run": name,
+        "written_at": (now - timedelta(minutes=1)).isoformat(),
+        "valid_until": (now + timedelta(minutes=5)).isoformat(),
+        "health": health,
+        "message": message,
+    }
+    file.write_text(json.dumps(report))
+
+
+def test_a_launcher_member_shows_the_health_it_reports(world, monkeypatch, tmp_path):
+    """Read where a strategy in a Run writes it. The page once looked only in the shared
+    directory, so it showed Unknown for every Run while three reported a late entry."""
+    from services import run_service, run_status
 
     _launchers(world)
-    monkeypatch.setattr(run_status, "read", lambda name, now: {"state": "healthy", "name": name})
+    monkeypatch.setattr(run_status, "STATUS_DIR", tmp_path / "runs_status")
     run = _start(
         world,
         _create(
             world,
             members=[
                 _member("alpha", "Alpha", env={"ALGO_PAPER_RUN": "a1"}),
-                _member("beta", "Beta", env={"ALGO_PAPER_RUN": "b1"}),
+                _member("beta", "Beta"),  # keeps its script's own ledger name
             ],
         ),
         monkeypatch,
     )
-    health = {m["label"]: m["runtime_status"] for m in run["version"]["members"]}
-    assert health == {
-        "Alpha": {"state": "healthy", "name": "a1"},
-        "Beta": {"state": "healthy", "name": "b1"},
-    }
-    assert all(m["launcher"] for m in run["version"]["members"])
+
+    def health():
+        members = run_service.get(run["id"], world.owner)["version"]["members"]
+        assert all(m["launcher"] for m in members)
+        return {m["label"]: m["runtime_status"]["message"] for m in members}
+
+    nothing = "Unknown: no status reported"
+    assert health() == {"Alpha": nothing, "Beta": nothing}
+    _report(world, monkeypatch, "Alpha", "a1", "warning", "The entry was late.")
+    _report(world, monkeypatch, "Beta", "b_own", "ok", "Waiting.")
+    assert health() == {"Alpha": "Warning: The entry was late.", "Beta": "Healthy: Waiting."}
 
 
 # --------------------------------------------------------------------------- #
@@ -1033,17 +1062,15 @@ def test_a_runs_money_counts_every_account_it_opened(world, monkeypatch):
 
 
 def test_the_runs_list_carries_open_positions_and_the_worst_health(world, monkeypatch):
-    from services import run_service, run_status
+    from services import run_service
 
     _launchers(world)
-    states = {"a1": "healthy", "b1": "warning"}
-    monkeypatch.setattr(
-        run_status, "read", lambda name, now: {"state": states[name], "message": name}
-    )
     _start(world, _create(world, members=[
         _member("alpha", "Alpha", env={"ALGO_PAPER_RUN": "a1"}),
         _member("beta", "Beta", env={"ALGO_PAPER_RUN": "b1"}),
     ]), monkeypatch)  # fmt: skip
+    _report(world, monkeypatch, "Alpha", "a1", "ok")
+    _report(world, monkeypatch, "Beta", "b1", "warning")
     from sandbox.position_manager import PositionManager
 
     # Each account holds one position and one it has closed (quantity 0).

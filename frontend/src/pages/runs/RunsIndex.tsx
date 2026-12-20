@@ -15,6 +15,7 @@ import {
   getSources,
   listRuns,
   MODE_LABEL,
+  type Run,
   type RunAction,
   runKeys,
 } from '@/api/runs'
@@ -40,14 +41,19 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
-import { didNotStop, firstDay, Kpi, runToday, StatusBadge, tone, useMoney } from './shared'
+import { didNotStop, firstDay, Health, Kpi, runToday, StatusBadge, tone, useMoney } from './shared'
 
-const HEALTH_WORD = { healthy: 'Healthy', warning: 'Warning', fault: 'Fault', unknown: 'Unknown' }
-const HEALTH_TONE = {
-  healthy: 'text-green-600 dark:text-green-500',
-  warning: 'text-amber-600 dark:text-amber-500',
-  fault: 'text-red-600 dark:text-red-500',
-  unknown: 'text-muted-foreground',
+/** The worst its strategies report, in their own words: a colour alone does not say what is wrong. */
+function RunHealth({ run }: { run: Run }) {
+  const { members } = run.version
+  return members
+    .filter((m) => m.runtime_status && m.runtime_status.state === run.health)
+    .map((m) => (
+      <div key={m.seat}>
+        {members.length > 1 && `${m.label}: `}
+        <Health status={m.runtime_status} />
+      </div>
+    ))
 }
 
 type BulkAction = Exclude<RunAction, 'kill'> | 'delete'
@@ -323,8 +329,8 @@ export function RunsList() {
                       <TableCell className="text-right tabular-nums">
                         {run.open_positions ?? '-'}
                       </TableCell>
-                      <TableCell className={run.health ? HEALTH_TONE[run.health] : ''}>
-                        {run.health ? HEALTH_WORD[run.health] : ''}
+                      <TableCell className="min-w-56 space-y-1 whitespace-normal text-xs">
+                        <RunHealth run={run} />
                       </TableCell>
                       <TableCell className="whitespace-nowrap">
                         {run.version.execution === 'direct' ? 'Direct' : 'Copied'} ·{' '}

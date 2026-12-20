@@ -1,8 +1,9 @@
 """What an algo-trading runtime says about its own health, read from the file it writes.
 
-algo-trading writes ``paper_data/runs_status/<ALGO_PAPER_RUN>.json`` as its
-session's stage changes and once more when the session ends, replacing the
-file whole (``os.replace``). The contract (fields, limits, what each condition
+algo-trading writes ``runs_status/<ALGO_PAPER_RUN>.json`` as its session's stage
+changes and once more when the session ends, replacing the file whole
+(``os.replace``): in the strategy's own state directory for a strategy in a Run,
+else in ``paper_data``. The contract (fields, limits, what each condition
 shows) is in docs/design/63-runs/README.md, "Runtime status".
 
 A runtime is never healthy by default. Anything this module cannot vouch for
@@ -33,10 +34,11 @@ logger = get_logger(__name__)
 
 IST = ZoneInfo("Asia/Kolkata")
 
-#: Relative to the working directory: /app/paper_data/runs_status in the
-#: container, where algo-trading's paper_data is mounted; absent on a
-#: development checkout, where every runtime then reads as unknown.
-STATUS_DIR = Path("paper_data") / "runs_status"
+DIRECTORY_NAME = "runs_status"
+#: The shared one, relative to the working directory: /app/paper_data/runs_status
+#: in the container, where algo-trading's paper_data is mounted; absent on a
+#: development checkout, where every runtime without its own reads as unknown.
+STATUS_DIR = Path("paper_data") / DIRECTORY_NAME
 #: The ledger names a status file may have, checked before any path is built.
 NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 #: A status file is a few hundred bytes; anything larger is not one.
@@ -83,6 +85,14 @@ UNKNOWN_TEXT = {
     Reason.OVER_LONG: "Unknown: the status file claims to be valid for more than a week",
 }
 
+
+class Source(StrEnum):
+    """Which directory a strategy's report was read from."""
+
+    OWN = "own"
+    SHARED = "shared"
+
+
 #: The runtime's own verdict, as the file spells it. "unknown" is never one.
 HEALTH = {"ok": State.HEALTHY, "warning": State.WARNING, "fault": State.FAULT}
 #: A Run row shows the worst of its members' states, in this order.
@@ -109,12 +119,50 @@ _WARNED = LockedTTLCache(maxsize=256, ttl=3600)
 _QUIET = {Reason.REPORTED, Reason.ABSENT, Reason.LATE}
 
 
-def read(name: str, now: datetime) -> dict:
+def read_strategy(name: str | None, now: datetime, state_dir: Path | None) -> dict:
+    """The status of a strategy in a Run, and where it was read from.
+
+    Its own directory first. The shared one is asked only when there is no file
+    in its own, for a strategy whose algo-trading release still writes there. A
+    file of its own that cannot be vouched for reads as unknown, and is never a
+    reason to look elsewhere.
+
+    Args:
+        name: Its ledger name, or None when it keeps its script's own. Its
+            directory is its alone, so the newest file there is then its report.
+        now: The current time, with its offset.
+        state_dir: Its own state directory, or None when it is not on the host.
+
+    Returns:
+        What ``read`` returns, with ``source``: a Source, or None with no report.
+    """
+    if state_dir is not None:
+        own = state_dir / DIRECTORY_NAME
+        name = name or _newest_name(own)
+        if name is not None:
+            answer = read(name, now, own)
+            if answer["reason"] is not Reason.ABSENT:
+                return {**answer, "source": Source.OWN}
+    answer = _unknown(name, Reason.ABSENT) if name is None else read(name, now)
+    found = answer["reason"] is not Reason.ABSENT
+    return {**answer, "source": Source.SHARED if found else None}
+
+
+def _newest_name(directory: Path) -> str | None:
+    try:
+        files = [file for file in directory.iterdir() if file.suffix == ".json"]
+        return max(files, key=lambda file: file.stat().st_mtime).stem if files else None
+    except OSError:
+        return None
+
+
+def read(name: str, now: datetime, directory: Path | None = None) -> dict:
     """The status a runtime last reported, as its Run pages show it.
 
     Args:
         name: The runtime's ledger name (its ``ALGO_PAPER_RUN``).
         now: The current time, with its offset. The reader never reads the clock.
+        directory: Where its file is. The shared STATUS_DIR when omitted.
 
     Returns:
         ``{"state", "reason", "message", "as_of"}``: one of the four states, why
@@ -125,7 +173,7 @@ def read(name: str, now: datetime) -> dict:
         raise ValueError("now must carry its offset")
     if not isinstance(name, str) or not NAME.fullmatch(name):
         return _unknown(name, Reason.MALFORMED, "not a ledger name")
-    path = STATUS_DIR / f"{name}.json"
+    path = (directory or STATUS_DIR) / f"{name}.json"
     try:
         raw = _read_regular(path)
     except FileNotFoundError:
