@@ -517,8 +517,8 @@ need `read:runs`, and stay in `OPENALGO_MCP_READ_ONLY=1`.
 
 - **Whose Runs.** The tools ask `POST /api/v1/runs` for the Runs of the API
   key's owner and answer only for those. A name is unique to an owner, so it is
-  never ambiguous. With OpenAlgo not answering, all but `deploy_status` are
-  unavailable.
+  never ambiguous. With OpenAlgo not answering within 10 seconds, all but
+  `deploy_status` are unavailable.
 - **Whose file it is.** A Run's strategies are the `run_member` entries in
   `strategy_configs.json` with its id, and each keeps its records in
   `strategies/state/<entry id>/`. A stopped Run has no entries, so its records
@@ -529,9 +529,16 @@ need `read:runs`, and stay in `OPENALGO_MCP_READ_ONLY=1`.
   status file. An audit file with events, none of them under that name, is
   unavailable and not an empty day.
 - **Health has one reader.** `run_state.py` loads `services/run_status.py`, the
-  one the Runs pages use, so the two cannot differ.
+  one the Runs pages use, so the two cannot differ. Both files load on first
+  use: without the reader only health is unavailable, and without `run_state.py`
+  only these six tools are.
 - **Secrets.** Every answer passes one redaction: a value under a name such as
-  `APP_KEY`, `api-key`, `Authorization` or `pwd`, and `NAME=value` inside a text.
+  `APP_KEY`, `api-key`, `Authorization` or `pwd`, and inside a text `NAME=value`,
+  JSON, `--api-key value`, a cookie line, a bearer token, `user:password@` in an
+  address, and `key=`, `code=` and signatures in a query. **Not recognised:** a
+  secret with no such name beside it, a PEM block, a name spelled with
+  look-alike letters, and the names `auth`, `pin` and `sessionid`. Nor is every
+  harmless value spared: `tokens: 12` and `pass: 3` are hidden.
 - A D2 Run is told by its name starting with `d2`. Nothing on the host records
   it, so `snapshot_status` says in its answer that it assumes this.
 - **Unavailable is never empty.** A source that cannot be read is an error

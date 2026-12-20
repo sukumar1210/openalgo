@@ -6,11 +6,15 @@ Runs API, which says whose Runs these are, is answered by the fixture; its own
 owner rule is tested in research/test_runs_mcp.py.
 """
 
+import importlib.util
 import json
 import os
+import shutil
+import socket
 import sqlite3
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -65,8 +69,8 @@ def state(tmp_path, monkeypatch, server):
     """Four Runs: d2 with one strategy, pair with two, gone (stopped) and fresh with none to show."""
     monkeypatch.setenv("OPENALGO_STATE", str(tmp_path))
     _answer_runs(server, monkeypatch, 200, {"status": "success", "data": RUNS})
-    cap = server.run_state.ROW_CAP
-    today = datetime.now(server.run_state.run_status.IST)
+    cap = server._run_state().ROW_CAP
+    today = datetime.now(server._run_state().IST)
     (tmp_path / "db").mkdir()
     db = sqlite3.connect(tmp_path / "db" / "research.db")
     db.executescript(
@@ -161,9 +165,9 @@ def test_the_runs_records_are_read_through_the_tools(server, state):
     }  # fmt: skip
 
     ledger = _ask(server, "run_ledger", "d2", 2)
-    cap = server.run_state.ROW_CAP
+    cap = server._run_state().ROW_CAP
     assert [row["session"] for row in ledger["rows"]] == [f"s{cap + 4}", f"s{cap + 5}"]
-    assert set(ledger["rows"][0]) == {*server.run_state.LEDGER_FIELDS, "symbol"}
+    assert set(ledger["rows"][0]) == {*server._run_state().LEDGER_FIELDS, "symbol"}
     assert ledger["rows"][0]["symbol"] == "ABC.NS"
 
     audit = _ask(server, "run_audit", "d2", _today())
@@ -189,7 +193,7 @@ def test_the_runs_records_are_read_through_the_tools(server, state):
 
 
 def test_a_long_answer_is_cut_and_says_so(server, state):
-    cap = server.run_state.ROW_CAP
+    cap = server._run_state().ROW_CAP
     for tool in ("run_ledger", "run_events"):
         answer = _ask(server, tool, "d2", cap + 5)
         assert (len(answer["rows"]), answer["truncated"], answer["total"]) == (cap, True, cap + 5)
@@ -223,6 +227,56 @@ def test_only_the_callers_own_runs_are_answered_for(server, state, monkeypatch):
             assert _refused(server, tool, *args)[0] == "unavailable"
 
 
+def test_a_server_that_never_answers_is_not_waited_for(server, state, monkeypatch):
+    """The SDK waits two minutes. A read that only needs to know whose Runs these are does not."""
+    assert server.RUNS_LOOKUP_SECONDS <= 10
+    monkeypatch.setattr(server, "RUNS_LOOKUP_SECONDS", 0.3)
+    with socket.create_server(("127.0.0.1", 0)) as silent:  # accepts, and says nothing
+        host = f"http://127.0.0.1:{silent.getsockname()[1]}"
+        monkeypatch.setattr(server, "client", api(api_key="key", host=host))
+        started = time.perf_counter()
+        kind, why = _refused(server, "runs_status")
+        assert time.perf_counter() - started < 5
+        assert kind == "unavailable" and "timed out" in why
+        _write(state / "paper_data" / "deploy_status.json", {"live": "v1"})
+        assert _ask(server, "deploy_status") == {"deploy": {"live": "v1"}}, "it needs no lookup"
+
+
+def _server_without(missing, tmp_path, monkeypatch):
+    """This server from a copy of its files that lacks one of them."""
+    root = Path(mcp_tool_registry.__file__).parents[1]
+    copy = tmp_path / "install"
+    shutil.copytree(root / "mcp", copy / "mcp")
+    (copy / "services").mkdir()
+    shutil.copy(root / "services" / "run_status.py", copy / "services")
+    (copy / missing).unlink()
+    spec = importlib.util.spec_from_file_location("mcp_server_copy", copy / "mcp" / "mcpserver.py")
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+    _answer_runs(server, monkeypatch, 200, {"status": "success", "data": RUNS})
+    return server
+
+
+def test_without_the_status_reader_only_health_is_unavailable(
+    server, state, tmp_path, tmp_path_factory, monkeypatch
+):
+    copy = _server_without("services/run_status.py", tmp_path_factory.mktemp("a"), monkeypatch)
+    assert copy.ACTIVE_TOOL_NAMES == server.ACTIVE_TOOL_NAMES
+    strategy = _d2(copy)
+    assert set(strategy["health"]) == {"unavailable"}
+    assert "run_status.py could not be loaded" in strategy["health"]["unavailable"]
+    assert strategy["last_session"]["stage"] == "TERMINATED_FAIL_CLOSED"
+    assert _ask(copy, "run_ledger", "d2", 1)["total"] == 1
+    assert _ask(copy, "run_audit", "d2", _today())["total"] == 3
+    assert _ask(copy, "snapshot_status")["sources_used_today"]["d2"][0]["closes_source"]
+
+    copy = _server_without("mcp/run_state.py", tmp_path_factory.mktemp("b"), monkeypatch)
+    assert copy.ACTIVE_TOOL_NAMES == server.ACTIVE_TOOL_NAMES
+    assert _ask(copy, "runs_list") == RUNS
+    kind, why = _refused(copy, "runs_status")
+    assert kind == "unavailable" and "run_state.py could not be loaded" in why
+
+
 def test_records_are_found_under_the_strategys_own_ledger_name(server, state):
     """Its ALGO_PAPER_RUN, which need not be the Run's name."""
     records = state / "strategies" / "state" / MEMBER
@@ -237,7 +291,7 @@ def test_records_are_found_under_the_strategys_own_ledger_name(server, state):
     assert set(_d2(server)["last_session"]) == {"unavailable"}
     assert set(_ask(server, "snapshot_status")["sources_used_today"]["d2"]) == {"unavailable"}
 
-    now = datetime.now(server.run_state.run_status.IST)
+    now = datetime.now(server._run_state().IST)
     for env in (
         {"ALGO_PAPER_RUN": "d2_v2"},
         {},
@@ -260,6 +314,7 @@ def test_records_are_found_under_the_strategys_own_ledger_name(server, state):
     assert set(_d2(server)["last_session"]) == {"unavailable"}
     assert "not known" in _refused(server, "run_ledger", "d2")[1]
 
+    assert server._run_state().LEDGER_NAME == server._run_state().status_reader().NAME
     entries[MEMBER]["env"] = {"ALGO_PAPER_RUN": "../../mbr_other/x"}
     _write(configs, entries)
     assert "not known" in _refused(server, "run_ledger", "d2")[1]
@@ -274,7 +329,10 @@ def test_no_secret_is_shown_whatever_it_is_called_and_wherever_it_is(server, sta
     )  # fmt: skip
     in_a_text = [
         "BROKER_API_SECRET=private", "started with API_KEY='private one', then left",
-        '{"password": "private"}', "Authorization: Bearer private.one", "sent Bearer private",
+        '{"password": "private"}', "Authorization: Bearer private.one", "sent Bearer 1private",
+        "sent Bearer privatelettersonly", "postgres://me:private@host/db", "https://private@host/x",
+        "https://host/x?key=private", "https://host/cb?ok=1&code=private#private",
+        "https://host/x?X-Amz-Signature=private&ok=1",
         "APP_KEY = private; next", "https://host/cb?request_token=private&status=ok",
         json.dumps(json.dumps({"API_KEY": "private one"})), "--api-key private", "pwd => private",
         "Cookie: a=private; b=private", "API_KEY=one,private", "API_KEY='private and cut off",
@@ -289,7 +347,7 @@ def test_no_secret_is_shown_whatever_it_is_called_and_wherever_it_is(server, sta
     # A long text must not hold up the one worker that serves every request.
     for text in ("-" * 400_000, "token" * 40_000, "API_KEY='" * 40_000):
         started = time.perf_counter()
-        server.run_state.redact(text)
+        server._run_state().redact(text)
         assert time.perf_counter() - started < 3
     # And what is not one is left as it is.
     plain = {
@@ -298,6 +356,8 @@ def test_no_secret_is_shown_whatever_it_is_called_and_wherever_it_is(server, sta
         "note": "token expired, key levels: 3; closes_source=SNAPSHOT, passed=3",
         "n": 1,
     }
+    plain |= {"pass_rate": 0.4, "token_count": 3, "credentials_ok": True, "basalt": "rock"}
+    plain["told"] = "Bearer of bad news: pass_rate=0.4, http://host:5000/x?page=2, a@b.c"
     _write(path, plain)
     assert _ask(server, "deploy_status")["deploy"] == plain
 
@@ -319,7 +379,7 @@ def test_what_cannot_be_read_is_unavailable_never_empty_or_fine(server, state, m
     assert "not known" in _refused(server, "run_ledger", "fresh")[1]
 
     # Health is the Runs pages' reader's answer: each of its rules holds here too.
-    now = datetime.now(server.run_state.run_status.IST)
+    now = datetime.now(server._run_state().IST)
     file = state / "strategies" / "state" / MEMBER / "runs_status" / "d2.json"
     for changed, reason in (
         ({"valid_until": (now - timedelta(seconds=1)).isoformat()}, "late"),
@@ -377,13 +437,13 @@ def test_what_cannot_be_read_is_unavailable_never_empty_or_fine(server, state, m
     for row in _ask(server, "runs_status")["rows"]:
         assert set(row["strategies"]) == {"unavailable"}
     monkeypatch.delenv("OPENALGO_STATE")
-    monkeypatch.setattr(server.run_state, "INSTALL", state / "nowhere")
-    monkeypatch.setattr(server.run_state, "HOST_STATE", state / "nowhere")
+    monkeypatch.setattr(server._run_state(), "INSTALL", state / "nowhere")
+    monkeypatch.setattr(server._run_state(), "HOST_STATE", state / "nowhere")
     assert "OPENALGO_STATE" in _refused(server, "runs_status")[1]
 
 
 def test_nothing_here_can_write(server, state, tmp_path):
-    run_state = server.run_state
+    run_state = server._run_state()
     # A "?" in the path ends the file name in a URI, and with it went mode=ro.
     for root in (state, tmp_path / "st?x"):
         (root / "db").mkdir(parents=True, exist_ok=True)
@@ -405,10 +465,14 @@ def test_the_server_never_loads_the_apps_logging(tmp_path):
     import subprocess
     import sys
 
-    code = (
-        "import runpy, sys; runpy.run_path('mcp/mcpserver.py');"
-        "print([m for m in sys.modules if m.split('.')[0] in ('utils', 'services', 'database')])"
-    )
+    code = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("server", "mcp/mcpserver.py")
+server = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(server)
+assert server._run_state().status_reader().read  # both are loaded on first use
+print([m for m in sys.modules if m.split(".")[0] in ("utils", "services", "database")])
+"""
     env = {**os.environ, "OPENALGO_MCP_HTTP_BOOT": "1"}
     out = subprocess.run(
         [sys.executable, "-P", "-c", code], capture_output=True, text=True, env=env, timeout=50

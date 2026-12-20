@@ -26,8 +26,12 @@ import sqlite3
 from contextlib import suppress
 from datetime import datetime
 from fnmatch import fnmatch
+from functools import cache
 from pathlib import Path
 from typing import Any, NamedTuple
+from zoneinfo import ZoneInfo
+
+IST = ZoneInfo("Asia/Kolkata")
 
 #: Where the state is, when it is neither this install's own nor on this host's usual path.
 STATE_ENV = "OPENALGO_STATE"
@@ -45,6 +49,8 @@ AUDIT_DIRECTORY = "paper_audit"
 RUN_MEMBER = "run_member"
 #: The setting that names the ledger a strategy writes. Not always the Run's name.
 LEDGER_SETTING = "ALGO_PAPER_RUN"
+#: Checked before a path is built from one. The same as run_status.NAME.
+LEDGER_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 ROW_CAP = 200
 ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -72,11 +78,13 @@ NOT_ON_HOST = (
     "from older ones of the same name."
 )
 
-#: A name that says its value is a secret, whatever its case and separators.
+#: A name that says its value is a secret, whatever its case and separators. What is
+#: told about one is not: token_count, pass_rate, credentials_ok.
 SECRET_NAME = (
-    r"(?:secret|token|password|passwd|passphrase|pwd|credential|authorization|cookie|pepper|salt"
+    r"(?:secret|token|password|passwd|passphrase|pwd|credential|authorization|cookie|pepper"
     r"|totp|(?:api|app|access|private|encryption|signing)[^a-z0-9]?key"
-    r"|(?<![a-z0-9])(?:pass|otp|jwt|bearer)(?![a-z0-9]))"
+    r"|(?<![a-z0-9])(?:pass|otp|jwt|bearer|salt)(?![a-z0-9]))"
+    r"(?!s?[_-](?:count|rate|ok)(?![a-z0-9]))"
 )
 SECRET_KEY = re.compile(SECRET_NAME, re.I)
 #: A value in a text: quoted, to its own closing quote or the line's end when cut, else one word.
@@ -89,7 +97,9 @@ SECRETS_IN_TEXT = [
         r"""(\bcookie[\\"']*\s*[=:]\s*).+""",  # a cookie line holds several values
         rf"""({SECRET_NAME}[\w.-]{{0,64}}[\\"']*\s*(?:=>|[=:])\s*(?:bearer\s+|basic\s+)?){_VALUE}""",
         rf"""((?<![\w-])--[\w-]{{0,64}}{SECRET_NAME}[\w-]{{0,64}}\s+){_VALUE}""",
-        rf"""(\bbearer\s+){_VALUE}""",
+        rf"""(\bbearer\s+)(?=\S{{16}}|\S*\d){_VALUE}""",  # not "the bearer of bad news"
+        r"""(\w://)[^\s/"']+(?=@)""",  # user:password@ in a URL or a database address
+        rf"""([?&](?:key|code|sig|signature|session|x-amz-signature)=){_VALUE}""",
     )
 ]
 REDACTED = "<redacted>"
@@ -113,16 +123,20 @@ class Strategy(NamedTuple):
     ledger: str | None  # the name it writes them under, or None while that is not known
 
 
-def _load_run_status():
-    """services/run_status.py by its path: over stdio the app's packages are not importable."""
+@cache
+def status_reader():
+    """services/run_status.py by its path: over stdio the app's packages are not importable.
+
+    On first use and not at import, so that without it only health is unavailable.
+    """
     path = INSTALL / "services" / "run_status.py"
-    spec = importlib.util.spec_from_file_location("openalgo_run_status", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    try:
+        spec = importlib.util.spec_from_file_location("openalgo_run_status", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except Exception as error:  # whatever is wrong with the file
+        raise SourceUnavailable(f"{path} could not be loaded: {error}") from error
     return module
-
-
-run_status = _load_run_status()
 
 
 def state_root() -> Path:
@@ -235,8 +249,8 @@ def _strategies(root: Path, run: dict) -> list[Strategy]:
         directory = root / STRATEGY_DIRECTORIES / host_id
         ledger = (config.get("env") or {}).get(LEDGER_SETTING)
         if not ledger:  # it keeps its script's own name, which its report says
-            with suppress(OSError):  # not known then, and its health says why
-                ledger = run_status.newest_name(directory)
+            with suppress(OSError, SourceUnavailable):  # not known then; its health says why
+                ledger = status_reader().newest_name(directory)
         found.append(Strategy(str(config.get("name") or host_id), directory, ledger))
     if not found:
         raise SourceUnavailable(NOT_ON_HOST)
@@ -253,7 +267,7 @@ def _only_strategy(root: Path, run: dict) -> Strategy:
             "own, so there is no one ledger or audit trail to show."
         )
     (strategy,) = strategies
-    if not run_status.NAME.fullmatch(strategy.ledger or ""):
+    if not LEDGER_NAME.fullmatch(strategy.ledger or ""):
         raise SourceUnavailable(
             f"{strategy.name} sets no usable {LEDGER_SETTING} and no report in "
             f"{strategy.directory} gives one, so the name of its ledger is not known."
@@ -296,8 +310,6 @@ def _audit_events(strategy: Strategy, files: list[Path]) -> list[dict]:
 
 def runs_status(root: Path, runs: Runs) -> dict:
     """Every Run: its state, and each strategy's own health report and last session."""
-    now = datetime.now(run_status.IST)
-    shared = root / SHARED_DIRECTORY / run_status.DIRECTORY_NAME
     rows = []
     for run in runs.values():
         strategies = _or_unavailable(_strategies, root, run)
@@ -305,15 +317,19 @@ def runs_status(root: Path, runs: Runs) -> dict:
             strategies = [
                 {
                     "strategy": strategy.name,
-                    "health": run_status.read_strategy(
-                        strategy.ledger, now, strategy.directory, shared
-                    ),
+                    "health": _or_unavailable(_health, root, strategy),
                     "last_session": _or_unavailable(_last_session, strategy),
                 }
                 for strategy in strategies
             ]
         rows.append({"run": run["name"], "state": run["state"], "strategies": strategies})
     return {**capped(rows), "not_included": SETUP_NOT_INCLUDED}
+
+
+def _health(root: Path, strategy: Strategy) -> dict:
+    reader = status_reader()
+    shared = root / SHARED_DIRECTORY / reader.DIRECTORY_NAME
+    return reader.read_strategy(strategy.ledger, datetime.now(IST), strategy.directory, shared)
 
 
 def _last_session(strategy: Strategy) -> dict | str:
@@ -400,7 +416,7 @@ def deploy_status(root: Path) -> dict:
 
 def snapshot_status(root: Path, runs: Runs) -> dict:
     """The D2 closes snapshot, and the closes each D2 Run used today."""
-    today = datetime.now(run_status.IST).date().isoformat()
+    today = datetime.now(IST).date().isoformat()
     return {
         "snapshot": _or_unavailable(_snapshot, root / CLOSES_FILE),
         "day": today,
@@ -427,7 +443,7 @@ def _snapshot(path: Path) -> dict:
         "exists": True,
         "size_bytes": written.st_size,
         "header": header,
-        "modified": datetime.fromtimestamp(written.st_mtime, run_status.IST).isoformat(),
+        "modified": datetime.fromtimestamp(written.st_mtime, IST).isoformat(),
         "unavailable_name_count": len(without_close),
     }
 

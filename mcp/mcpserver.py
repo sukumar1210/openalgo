@@ -2601,7 +2601,14 @@ def _caller() -> str:
     return f"MCP client {name}"[:_CALLER_MAX].strip() if name else "MCP"
 
 
-def _runs_request(path: str, action: str, *, write: bool = False, **body: Any) -> str:
+def _runs_request(
+    path: str,
+    action: str,
+    *,
+    write: bool = False,
+    timeout: Any = httpx.USE_CLIENT_DEFAULT,
+    **body: Any,
+) -> str:
     """POST to /api/v1/runs/<path>; its data as JSON, or its refusal as a tool error.
 
     Through the SDK's pooled client, since the SDK has no method for Runs.
@@ -2611,11 +2618,14 @@ def _runs_request(path: str, action: str, *, write: bool = False, **body: Any) -
         action: Present participle for the error messages, e.g. "starting the Run".
         write: True when the call may have changed the Run. An answer that does not
             say how it went then tells the model to read the Run before retrying.
+        timeout: Seconds to wait for an answer. The SDK's own when omitted.
         **body: The request's fields besides the key.
     """
     try:
         response = client.client.post(
-            f"{client.base_url}runs/{path}", json={"apikey": client.api_key, **body}
+            f"{client.base_url}runs/{path}",
+            json={"apikey": client.api_key, **body},
+            timeout=timeout,
         )
     except Exception as e:
         return _fail(action, e, write=write, verify_with=_RUN_STATE_TOOL)
@@ -2715,8 +2725,16 @@ def run_pause(run_id: int) -> str:
 # mcp/run_state.py has the rules. OpenAlgo is asked one thing: which Runs these are.
 
 
-def _load_run_state():
-    """mcp/run_state.py, by its path: this directory is no package, and no import path over HTTP."""
+#: How long the records wait to hear whose Runs these are. The SDK waits 120 seconds.
+RUNS_LOOKUP_SECONDS = 10.0
+
+
+@functools.cache
+def _run_state():
+    """mcp/run_state.py, by its path: this directory is no package, and no import path over HTTP.
+
+    On first use and not at import, so that a fault in it costs its own tools and no others.
+    """
     path = Path(__file__).with_name("run_state.py")
     spec = importlib.util.spec_from_file_location("openalgo_mcp_run_state", path)
     module = importlib.util.module_from_spec(spec)
@@ -2724,22 +2742,24 @@ def _load_run_state():
     return module
 
 
-run_state = _load_run_state()
-
-
 def _own_runs() -> dict[str, dict]:
     """The Runs of this API key's owner, by name, as runs_list answers them."""
-    runs = json.loads(_runs_request("", "reading the Runs"))
+    runs = json.loads(_runs_request("", "reading the Runs", timeout=RUNS_LOOKUP_SECONDS))
     if isinstance(runs, dict):
-        raise run_state.SourceUnavailable(runs["error"]["message"])
+        raise _run_state().SourceUnavailable(runs["error"]["message"])
     return {run["name"]: run for run in runs}
 
 
-def _run_state_answer(read, *args: Any, about_runs: bool = True) -> str:
-    """One answer of run_state as JSON, its secrets redacted, or why there is none."""
+def _run_state_answer(question: str, *args: Any, about_runs: bool = True) -> str:
+    """The answer of run_state's function of that name as JSON, its secrets redacted, or why not."""
+    try:
+        run_state = _run_state()
+    except Exception as e:
+        return _error(f"mcp/run_state.py could not be loaded: {e}", error_type="unavailable")
     try:
         if about_runs:
             args = (_own_runs(), *args)
+        read = getattr(run_state, question)
         answer = run_state.redact(read(run_state.state_root(), *args))
         return json.dumps(answer, indent=2, default=str)
     except run_state.BadArgument as e:
@@ -2763,7 +2783,7 @@ def runs_status() -> str:
         could not be read: not that it is fine, or never ran. Whether a Run is set up
         correctly is not included.
     """
-    return _run_state_answer(run_state.runs_status)
+    return _run_state_answer("runs_status")
 
 
 @openalgo_tool('runs', title="Run Ledger", open_world=False)
@@ -2779,7 +2799,7 @@ def run_ledger(run: str, last_n: int = 30) -> str:
         JSON with rows (session, status, gross_bps, net_costed_bps, explicit_cost_bps,
         symbol), truncated and total
     """
-    return _run_state_answer(run_state.run_ledger, run, last_n)
+    return _run_state_answer("run_ledger", run, last_n)
 
 
 @openalgo_tool('runs', title="Run Audit", open_world=False)
@@ -2796,7 +2816,7 @@ def run_audit(run: str, date: str, events: list[str] | None = None) -> str:
         JSON with rows (event_type, seq, timestamp, severity, error_code, component,
         symbol, detail), truncated and total. At most the first 200 are returned.
     """
-    return _run_state_answer(run_state.run_audit, run, date, events)
+    return _run_state_answer("run_audit", run, date, events)
 
 
 @openalgo_tool('runs', title="Run Events", open_world=False)
@@ -2812,7 +2832,7 @@ def run_events(run: str | None = None, last_n: int = 50) -> str:
     Returns:
         JSON with rows (run, kind, detail, at), truncated and total. at is in UTC.
     """
-    return _run_state_answer(run_state.run_events, run, last_n)
+    return _run_state_answer("run_events", run, last_n)
 
 
 @openalgo_tool('runs', title="Deploy Status", open_world=False)
@@ -2825,7 +2845,7 @@ def deploy_status() -> str:
         JSON with deploy: the pipeline's own fields. written_at is when it wrote them;
         anything since then is not in it.
     """
-    return _run_state_answer(run_state.deploy_status, about_runs=False)
+    return _run_state_answer("deploy_status", about_runs=False)
 
 
 @openalgo_tool('runs', title="Snapshot Status", open_world=False)
@@ -2838,7 +2858,7 @@ def snapshot_status() -> str:
         close), day, sources_used_today per D2 Run, and assumed: how a D2 Run is told
         from the others. {"unavailable": why} in place of a part means it could not be read.
     """
-    return _run_state_answer(run_state.snapshot_status)
+    return _run_state_answer("snapshot_status")
 
 
 _finalize_registry()
