@@ -18,6 +18,7 @@ fix, live in [docs/releases](releases/).
 - **Fixed: a strategy that does not set its own ledger name showed no Health**
   and was left out of its Run's. Its report is now read too, and a strategy that
   has reported nothing says Unknown.
+- **A stopped Run keeps showing what its strategies last reported.**
 - **New: the Runs list says what is wrong, not only Warning.** The Health column
   shows the strategy's own words, such as "Warning since 09:16: the entry was
   late". In a Run of several strategies it names the ones in the worst state.

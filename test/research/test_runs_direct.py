@@ -718,11 +718,13 @@ def _report(world, monkeypatch, label, name, health, message="Said."):
 
 
 def test_a_launcher_member_shows_the_health_it_reports(world, monkeypatch, tmp_path):
-    """Read where a strategy in a Run writes it. The page once looked only in the shared
-    directory, so it showed Unknown for every Run while three reported a late entry."""
+    """From its own state directory, which the Run's stop leaves where it is. A plain
+    script writes no report, so it shows none, whatever is in its directory."""
     from services import run_service, run_status
 
     _launchers(world)
+    (world.scripts / "gamma.py").write_text("print('no launcher')\n")
+    world.configs["gamma"] = {**world.configs["beta"], "name": "gamma", "file_path": str(world.scripts / "gamma.py")}  # fmt: skip
     monkeypatch.setattr(run_status, "STATUS_DIR", tmp_path / "runs_status")
     run = _start(
         world,
@@ -731,6 +733,7 @@ def test_a_launcher_member_shows_the_health_it_reports(world, monkeypatch, tmp_p
             members=[
                 _member("alpha", "Alpha", env={"ALGO_PAPER_RUN": "a1"}),
                 _member("beta", "Beta"),  # keeps its script's own ledger name
+                _member("gamma", "Plain"),
             ],
         ),
         monkeypatch,
@@ -738,14 +741,23 @@ def test_a_launcher_member_shows_the_health_it_reports(world, monkeypatch, tmp_p
 
     def health():
         members = run_service.get(run["id"], world.owner)["version"]["members"]
-        assert all(m["launcher"] for m in members)
-        return {m["label"]: m["runtime_status"]["message"] for m in members}
+        assert [m["launcher"] for m in members] == [True, True, False]
+        return {m["label"]: (m["runtime_status"] or {}).get("message") for m in members}
 
     nothing = "Unknown: no status reported"
-    assert health() == {"Alpha": nothing, "Beta": nothing}
+    assert health() == {"Alpha": nothing, "Beta": nothing, "Plain": None}
     _report(world, monkeypatch, "Alpha", "a1", "warning", "The entry was late.")
     _report(world, monkeypatch, "Beta", "b_own", "ok", "Waiting.")
-    assert health() == {"Alpha": "Warning: The entry was late.", "Beta": "Healthy: Waiting."}
+    _report(world, monkeypatch, "Plain", "plain", "ok", "Not one it wrote.")
+    reported = {
+        "Alpha": "Warning: The entry was late.",
+        "Beta": "Healthy: Waiting.",
+        "Plain": None,
+    }
+    assert health() == reported
+    run_service.stop(run["id"], world.owner)
+    assert not _entries(world), "its strategies are off the host"
+    assert health() == reported
 
 
 # --------------------------------------------------------------------------- #
