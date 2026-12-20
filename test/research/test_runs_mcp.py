@@ -282,7 +282,10 @@ def test_write_runs_is_granted_as_write_orders_is(app, monkeypatch):
 
     asked = consent("read:runs write:runs")
     assert 'name="totp_code"' in asked and "wants <code>write:runs</code>." in asked
-    assert 'name="totp_code"' not in consent("read:runs")
+    read = consent("read:runs")
+    assert 'name="totp_code"' not in read
+    for shown in ("profit and loss", "audit trails", "which release is deployed"):
+        assert shown in read, "what the scope lets a client read is said before it is granted"
 
 
 # --------------------------------------------------------------------------- #

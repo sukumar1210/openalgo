@@ -291,7 +291,8 @@ What the Runs did, read from OpenAlgo's own files on the server (`read:runs`):
 
 These read the directory holding `db/`, `strategies/` and `paper_data/`: this
 install's own (`/app` in the container), else `/srv/data/openalgo`. Set
-`OPENALGO_STATE` if it is elsewhere. A file that cannot be read is an
+`OPENALGO_STATE` if it is elsewhere. Only the Runs of your API key's owner are
+shown, which OpenAlgo is asked for. A file that cannot be read is an
 `unavailable` error naming it, never an empty answer.
 
 ### Instrument Search

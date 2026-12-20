@@ -1,33 +1,33 @@
 """Read-only answers about the Runs, from the files OpenAlgo holds, for mcpserver.py.
 
 Ported from algo-trading's ops_mcp/ops_state.py, so an assistant needs one server
-and not two. Plain functions over the directory holding OpenAlgo's state, each
-given that directory, so a test points them at a copy.
+and not two. Each answer is a plain function of the directory holding OpenAlgo's
+state, and of the Runs the caller may see, which mcpserver.py asks the Runs API
+for: their names are unique to an owner, not to the server.
 
 Read-only by construction. SQLite is opened with ``mode=ro``, so a write raises;
-nothing here writes a file, runs a process or calls a service. Values under a
-key that looks like a secret are redacted.
+nothing here writes a file, runs a process or calls a service.
 
 An unavailable answer is never a value. A source that cannot be read raises
 SourceUnavailable, or where only a part is missing that part says
-``{"unavailable": why}``. It is never an empty list or a zero. A Run's name is
-checked against the database before any path is built from it.
+``{"unavailable": why}``. It is never an empty list or a zero.
 
 Standard library only, and nothing of the app's: the stdio server is a process
 of its own, and importing the app's logging there would rewrite the running
-app's log/errors.jsonl. That is why a status file is read here and not through
-services/run_status.py, which holds the same contract
-(docs/design/63-runs/README.md, "Runtime status").
+app's log/errors.jsonl. A strategy's health is read by services/run_status.py,
+the reader the Runs pages use, which keeps to the same rule.
 """
 
+import importlib.util
 import json
 import os
 import re
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from contextlib import suppress
+from datetime import datetime
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 #: Where the state is, when it is neither this install's own nor on this host's usual path.
 STATE_ENV = "OPENALGO_STATE"
@@ -37,31 +37,29 @@ MARKER = Path("db") / "openalgo.db"
 
 RESEARCH_DB = Path("db") / "research.db"
 CONFIGS_FILE = Path("strategies") / "strategy_configs.json"
-MEMBER_STATE = Path("strategies") / "state"
-DEPLOY_STATUS_FILE = Path("paper_data") / "deploy_status.json"
-CLOSES_FILE = Path("paper_data") / "d2_closes_1514.csv"
+STRATEGY_DIRECTORIES = Path("strategies") / "state"
+SHARED_DIRECTORY = Path("paper_data")
+DEPLOY_STATUS_FILE = SHARED_DIRECTORY / "deploy_status.json"
+CLOSES_FILE = SHARED_DIRECTORY / "d2_closes_1514.csv"
 AUDIT_DIRECTORY = "paper_audit"
-STATUS_DIRECTORY = "runs_status"
 RUN_MEMBER = "run_member"
+#: The setting that names the ledger a strategy writes. Not always the Run's name.
+LEDGER_SETTING = "ALGO_PAPER_RUN"
 
 ROW_CAP = 200
 ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
-SECRET_KEY = re.compile(r"secret|token|password|passwd|api_?key|totp", re.I)
-REDACTED = "<redacted>"
 LEDGER_FIELDS = ("session", "status", "gross_bps", "net_costed_bps", "explicit_cost_bps")
 AUDIT_FIELDS = (
     "event_type", "seq", "timestamp", "severity", "error_code", "component", "symbol", "detail",
 )  # fmt: skip
 EVENT_KINDS = ("release_adopted", "member_not_let_in", "day_opened")
 ENDED_PREFIX = "TERMINATED_"
-STATUS_SCHEMA = 1
-STATUS_HEALTH = ("ok", "warning", "fault")
 UNIVERSE_READY = "UNIVERSE_READY"
 CLOSES_DETAIL_KEYS = ("closes_source", "closes_rejection", "closes_refetched_names")
 CLOSES_HEADER_LINES = 4
 CLOSES_UNAVAILABLE_PREFIX = "# unavailable="
-D2_RUN_PREFIX = "d2"
-IST = timezone(timedelta(hours=5, minutes=30))
+D2_PREFIX = "d2"
+D2_ASSUMPTION = f"A Run whose name starts with {D2_PREFIX} is taken to be a D2 Run."
 
 SETUP_NOT_INCLUDED = (
     "Whether each Run is set up correctly is not checked here. "
@@ -74,6 +72,30 @@ NOT_ON_HOST = (
     "from older ones of the same name."
 )
 
+#: A name that says its value is a secret, whatever its case and separators.
+SECRET_NAME = (
+    r"(?:secret|token|password|passwd|passphrase|pwd|credential|authorization|cookie|pepper|salt"
+    r"|totp|(?:api|app|access|private|encryption|signing)[^a-z0-9]?key"
+    r"|(?<![a-z0-9])(?:pass|otp|jwt|bearer)(?![a-z0-9]))"
+)
+SECRET_KEY = re.compile(SECRET_NAME, re.I)
+#: A value in a text: quoted, to its own closing quote or the line's end when cut, else one word.
+#: A quote may be escaped, as in JSON held in a text.
+_VALUE = r"""(?:(?P<quote>\\*["'])(?:.*?(?P=quote)|.*)|[^\s"'&]+)"""
+#: What a secret follows inside a text. The first group of each is shown, the rest is not.
+SECRETS_IN_TEXT = [
+    re.compile(pattern, re.I)
+    for pattern in (
+        r"""(\bcookie[\\"']*\s*[=:]\s*).+""",  # a cookie line holds several values
+        rf"""({SECRET_NAME}[\w.-]{{0,64}}[\\"']*\s*(?:=>|[=:])\s*(?:bearer\s+|basic\s+)?){_VALUE}""",
+        rf"""((?<![\w-])--[\w-]{{0,64}}{SECRET_NAME}[\w-]{{0,64}}\s+){_VALUE}""",
+        rf"""(\bbearer\s+){_VALUE}""",
+    )
+]
+REDACTED = "<redacted>"
+
+Runs = dict[str, dict]  # a Run's name to its id, name and state, as the Runs API lists them
+
 
 class BadArgument(ValueError):
     """An unknown Run or a malformed date: the caller's mistake, never answered with nothing."""
@@ -81,6 +103,26 @@ class BadArgument(ValueError):
 
 class SourceUnavailable(RuntimeError):
     """A source that could not be read. Carries which, and why."""
+
+
+class Strategy(NamedTuple):
+    """One strategy of a Run, as the strategy host has it."""
+
+    name: str
+    directory: Path  # where it keeps its records, and nothing else does
+    ledger: str | None  # the name it writes them under, or None while that is not known
+
+
+def _load_run_status():
+    """services/run_status.py by its path: over stdio the app's packages are not importable."""
+    path = INSTALL / "services" / "run_status.py"
+    spec = importlib.util.spec_from_file_location("openalgo_run_status", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+run_status = _load_run_status()
 
 
 def state_root() -> Path:
@@ -97,10 +139,14 @@ def state_root() -> Path:
 
 
 def redact(value: Any) -> Any:
+    """``value`` without its secrets: those under a telling name, and those written in a text."""
     if isinstance(value, dict):
         return {k: REDACTED if SECRET_KEY.search(str(k)) else redact(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [redact(v) for v in value]
+        return [redact(item) for item in value]
+    if isinstance(value, str):
+        for secret in SECRETS_IN_TEXT:
+            value = secret.sub(rf"\1{REDACTED}", value)
     return value
 
 
@@ -110,26 +156,26 @@ def capped(rows: list, *, newest_last: bool = False) -> dict:
     return {"rows": kept, "truncated": len(rows) > ROW_CAP, "total": len(rows)}
 
 
-def open_readonly(root: Path) -> sqlite3.Connection:
-    # A short wait: SQLite waits inside C, where a busy eventlet worker cannot be scheduled.
-    return sqlite3.connect(f"file:{root / RESEARCH_DB}?mode=ro", uri=True, timeout=0.1)
+# ---- reading a source ------------------------------------------------------------------
 
 
-def _query(root: Path, sql: str, params: tuple = ()) -> list[tuple]:
+def query(root: Path, sql: str, params: tuple = ()) -> list[tuple]:
+    path = (root / RESEARCH_DB).absolute()
     try:
-        connection = open_readonly(root)
+        # A short wait: SQLite waits inside C, where a busy eventlet worker cannot be scheduled.
+        connection = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=0.1)
+        try:
+            return connection.execute(sql, params).fetchall()
+        finally:
+            connection.close()
     except sqlite3.Error as error:
-        raise SourceUnavailable(f"{root / RESEARCH_DB}: {error}") from error
-    try:
-        return connection.execute(sql, params).fetchall()
-    except sqlite3.Error as error:
-        raise SourceUnavailable(f"{root / RESEARCH_DB}: {error}") from error
-    finally:
-        connection.close()
+        raise SourceUnavailable(f"{path}: {error}") from error
 
 
 def _read(path: Path) -> str:
     try:
+        if path.exists() and not path.is_file():  # a FIFO would never answer
+            raise SourceUnavailable(f"{path} is not a regular file")
         return path.read_text(encoding="utf-8")
     except FileNotFoundError as error:
         # The first missing directory names a mount the container does not have.
@@ -141,7 +187,7 @@ def _read(path: Path) -> str:
         raise SourceUnavailable(f"{path}: {error}") from error
 
 
-def _read_object(path: Path) -> dict:
+def _read_json(path: Path) -> dict:
     try:
         value = json.loads(_read(path))
     except ValueError as error:
@@ -156,95 +202,12 @@ def _read_jsonl(path: Path) -> list[dict]:
         rows = [json.loads(line) for line in _read(path).splitlines() if line.strip()]
     except ValueError as error:
         raise SourceUnavailable(f"{path}: {error}") from error
-    if not all(isinstance(row, dict) for row in rows):
-        raise SourceUnavailable(f"{path} is not in the expected form")
+    if not rows or not all(isinstance(row, dict) for row in rows):
+        raise SourceUnavailable(f"{path} is empty or not in the expected form")
     return rows
 
 
-def _files(directory: Path, pattern: str) -> list[Path]:
-    """The matching files, by name; none when there is no such directory.
-
-    Not Path.glob, which answers nothing for a directory it may not read.
-    """
-    try:
-        names = sorted(os.listdir(directory))
-    except FileNotFoundError:
-        return []
-    except OSError as error:
-        raise SourceUnavailable(f"{directory}: {error}") from error
-    return [directory / name for name in names if fnmatch(name, pattern)]
-
-
-def _modified(path: Path) -> str:
-    return datetime.fromtimestamp(path.stat().st_mtime, IST).isoformat()
-
-
-# ---- which Run, and where its strategies keep their records ---------------------------
-
-
-def _runs(root: Path) -> dict[str, tuple[int, str]]:
-    """Every Run's name to its (id, state)."""
-    rows = _query(root, "SELECT name, id, status FROM strategy_runs ORDER BY id")
-    return {name: (run_id, status) for name, run_id, status in rows}
-
-
-def _run_id(root: Path, run: str) -> int:
-    known = _runs(root)
-    if run not in known:
-        raise BadArgument(f"There is no Run named {run!r}. The Runs are: {', '.join(known)}.")
-    return known[run][0]
-
-
-def _strategies_of(root: Path, run_id: int) -> list[tuple[str, Path]]:
-    """Each strategy of the Run on the host, as (its name, the directory of its records)."""
-    found = [
-        (str(config.get("name") or host_id), root / MEMBER_STATE / host_id)
-        for host_id, config in _read_object(root / CONFIGS_FILE).items()
-        if isinstance(config, dict)
-        and config.get("kind") == RUN_MEMBER
-        and config.get("run_id") == run_id
-    ]
-    if not found:
-        raise SourceUnavailable(NOT_ON_HOST)
-    return found
-
-
-def _records(root: Path, run: str) -> Path:
-    """The directory of the one strategy whose ledger and audit trail are this Run's."""
-    strategies = _strategies_of(root, _run_id(root, run))
-    if len(strategies) > 1:
-        names = ", ".join(name for name, _ in strategies)
-        raise SourceUnavailable(
-            f"{run} has {len(strategies)} strategies ({names}), each with records of its own, "
-            "so there is no one ledger or audit trail to show."
-        )
-    return strategies[0][1]
-
-
-# ---- the answers ----------------------------------------------------------------------
-
-
-def runs_status(root: Path, now: datetime | None = None) -> dict:
-    """Every Run: its state, and each strategy's own health report and last session."""
-    now = now or datetime.now(IST)
-    rows = []
-    for run, (run_id, state) in _runs(root).items():
-        try:
-            strategies = [
-                {
-                    "strategy": name,
-                    "status": _part(_status, records, now),
-                    "last_session": _part(_last_session, records),
-                }
-                for name, records in _strategies_of(root, run_id)
-            ]
-        except SourceUnavailable as error:
-            strategies = {"unavailable": str(error)}
-        rows.append({"run": run, "state": state, "strategies": strategies})
-    return {**capped(rows), "not_included": SETUP_NOT_INCLUDED}
-
-
-def _part(read, *args) -> Any:
+def _or_unavailable(read, *args) -> Any:
     """One part of an answer, so that a source it lacks does not hide the rest."""
     try:
         return read(*args)
@@ -252,149 +215,226 @@ def _part(read, *args) -> Any:
         return {"unavailable": str(error)}
 
 
-def _status(records: Path, now: datetime) -> dict:
-    """What the strategy last reported of itself. Never ok unless its report still holds."""
-    files = _files(records / STATUS_DIRECTORY, "*.json")
-    if not files:
-        raise SourceUnavailable(f"no status file in {records / STATUS_DIRECTORY}")
-    path = max(files, key=lambda file: file.stat().st_mtime)
-    report = _read_object(path)
+# ---- which Run, and where its strategies keep their records ----------------------------
+
+
+def _find(runs: Runs, name: str) -> dict:
+    if name not in runs:
+        raise BadArgument(f"There is no Run named {name!r}. The Runs are: {', '.join(runs)}.")
+    return runs[name]
+
+
+def _strategies(root: Path, run: dict) -> list[Strategy]:
+    """The Run's strategies on the host."""
+    found = []
+    for host_id, config in _read_json(root / CONFIGS_FILE).items():
+        if not isinstance(config, dict) or config.get("kind") != RUN_MEMBER:
+            continue
+        if config.get("run_id") != run["id"]:
+            continue
+        directory = root / STRATEGY_DIRECTORIES / host_id
+        ledger = (config.get("env") or {}).get(LEDGER_SETTING)
+        if not ledger:  # it keeps its script's own name, which its report says
+            with suppress(OSError):  # not known then, and its health says why
+                ledger = run_status.newest_name(directory)
+        found.append(Strategy(str(config.get("name") or host_id), directory, ledger))
+    if not found:
+        raise SourceUnavailable(NOT_ON_HOST)
+    return found
+
+
+def _only_strategy(root: Path, run: dict) -> Strategy:
+    """The one strategy whose ledger and audit trail are this Run's."""
+    strategies = _strategies(root, run)
+    if len(strategies) > 1:
+        names = ", ".join(strategy.name for strategy in strategies)
+        raise SourceUnavailable(
+            f"{run['name']} has {len(strategies)} strategies ({names}), each with records of its "
+            "own, so there is no one ledger or audit trail to show."
+        )
+    (strategy,) = strategies
+    if not run_status.NAME.fullmatch(strategy.ledger or ""):
+        raise SourceUnavailable(
+            f"{strategy.name} sets no usable {LEDGER_SETTING} and no report in "
+            f"{strategy.directory} gives one, so the name of its ledger is not known."
+        )
+    return strategy
+
+
+def _audit_files(strategy: Strategy, day: str = "*") -> list[Path]:
+    """Its audit files, of one day or all; none when it has not kept any.
+
+    Not Path.glob, which answers nothing for a directory it may not read.
+    """
+    directory = strategy.directory / AUDIT_DIRECTORY
+    if not strategy.directory.is_dir():
+        raise SourceUnavailable(f"{strategy.directory} does not exist on this server")
     try:
-        written_at = datetime.fromisoformat(report["written_at"])
-        holds = written_at <= now <= datetime.fromisoformat(report["valid_until"])
-        health, message = report["health"], report["message"]
-    except (KeyError, TypeError, ValueError) as error:
-        raise SourceUnavailable(f"{path} is not in the expected form") from error
-    if (
-        report.get("schema") != STATUS_SCHEMA
-        or report.get("run") != path.stem
-        or health not in STATUS_HEALTH
-    ):
-        raise SourceUnavailable(f"{path} is not in the expected form")
-    said = {"message": message, "written_at": report["written_at"]}
-    if not holds:
-        return {
-            "health": "unknown",
-            "why": "its last report is out of date",
-            "last_health": health,
-            **said,
-        }
-    return {"health": health, **said}
+        names = sorted(os.listdir(directory))
+    except FileNotFoundError:
+        return []
+    except OSError as error:
+        raise SourceUnavailable(f"{directory}: {error}") from error
+    return [directory / name for name in names if fnmatch(name, f"{day}-*.jsonl")]
 
 
-def _last_session(records: Path) -> dict | str:
-    if not records.is_dir():
-        raise SourceUnavailable(f"{records} does not exist on this server")
-    logs = _files(records / AUDIT_DIRECTORY, "*.jsonl")
-    if not logs:
+def _audit_events(strategy: Strategy, files: list[Path]) -> list[dict]:
+    """The events in ``files`` the strategy wrote, under its own ledger name. Never none."""
+    events = [event for file in files for event in _read_jsonl(file)]
+    own = [event for event in events if event.get("run") == strategy.ledger]
+    if not own:
+        names = ", ".join(str(file) for file in files)
+        raise SourceUnavailable(
+            f"{names}: {len(events)} events, none of them under the strategy's own ledger name "
+            f"({strategy.ledger or 'not known'})"
+        )
+    return own
+
+
+# ---- the answers -----------------------------------------------------------------------
+
+
+def runs_status(root: Path, runs: Runs) -> dict:
+    """Every Run: its state, and each strategy's own health report and last session."""
+    now = datetime.now(run_status.IST)
+    shared = root / SHARED_DIRECTORY / run_status.DIRECTORY_NAME
+    rows = []
+    for run in runs.values():
+        strategies = _or_unavailable(_strategies, root, run)
+        if isinstance(strategies, list):
+            strategies = [
+                {
+                    "strategy": strategy.name,
+                    "health": run_status.read_strategy(
+                        strategy.ledger, now, strategy.directory, shared
+                    ),
+                    "last_session": _or_unavailable(_last_session, strategy),
+                }
+                for strategy in strategies
+            ]
+        rows.append({"run": run["name"], "state": run["state"], "strategies": strategies})
+    return {**capped(rows), "not_included": SETUP_NOT_INCLUDED}
+
+
+def _last_session(strategy: Strategy) -> dict | str:
+    files = _audit_files(strategy)
+    if not files:
         return "none yet"
-    path = max(logs, key=lambda log: (log.name[:10], log.stat().st_mtime))
-    rows = _read_jsonl(path)
-    if not rows:
-        raise SourceUnavailable(f"{path} is empty")
-    stage = str(rows[-1].get("event_type"))
+    newest = max(files, key=lambda file: (file.name[:10], file.stat().st_mtime))
+    last = _audit_events(strategy, [newest])[-1]
+    stage = str(last.get("event_type"))
     ended = stage.startswith(ENDED_PREFIX)
     return {
-        "day": path.name[:10],
+        "day": newest.name[:10],
         "stage": stage,
         "ended": ended,
-        "error_code": rows[-1].get("error_code") if ended else None,
+        "error_code": last.get("error_code") if ended else None,
     }
 
 
-def run_ledger(root: Path, run: str, last_n: int = 30) -> dict:
+def run_ledger(root: Path, runs: Runs, name: str, last_n: int) -> dict:
     """The Run's latest ledger rows, oldest first."""
-    path = _records(root, run) / f"paper_ledger_{run}.jsonl"
-    rows = []
-    for row in _read_jsonl(path)[-_count(last_n) :]:
-        symbol = (row.get("signal") or {}).get("symbol")
-        rows.append({**{field: row.get(field) for field in LEDGER_FIELDS}, "symbol": symbol})
-    return capped(rows, newest_last=True)
+    _at_least_one(last_n)
+    strategy = _only_strategy(root, _find(runs, name))
+    rows = _read_jsonl(strategy.directory / f"paper_ledger_{strategy.ledger}.jsonl")[-last_n:]
+    return capped(
+        [
+            {
+                **{field: row.get(field) for field in LEDGER_FIELDS},
+                "symbol": (row.get("signal") or {}).get("symbol"),
+            }
+            for row in rows
+        ],
+        newest_last=True,
+    )
 
 
-def _count(last_n: int) -> int:
-    if last_n < 1:
-        raise BadArgument(f"last_n must be at least 1, got {last_n}.")
-    return last_n
-
-
-def run_audit(root: Path, run: str, day: str, events: list[str] | None = None) -> dict:
+def run_audit(root: Path, runs: Runs, name: str, day: str, types: list[str] | None = None) -> dict:
     """The Run's audit events of one day, in order, all or only the given types."""
     if not ISO_DAY.fullmatch(day):
         raise BadArgument(f"date must be YYYY-MM-DD, got {day!r}.")
-    directory = _records(root, run) / AUDIT_DIRECTORY
-    files = _files(directory, f"{day}-*.jsonl")
+    strategy = _only_strategy(root, _find(runs, name))
+    files = _audit_files(strategy, day)
     if not files:
-        raise SourceUnavailable(f"no audit file for {run} on {day} in {directory}")
+        raise SourceUnavailable(
+            f"no audit file for {name} on {day} in {strategy.directory / AUDIT_DIRECTORY}"
+        )
     return capped(
         [
-            redact({field: event.get(field) for field in AUDIT_FIELDS})
-            for file in files
-            for event in _read_jsonl(file)
-            if event.get("run") == run and (not events or event.get("event_type") in events)
+            {field: event.get(field) for field in AUDIT_FIELDS}
+            for event in _audit_events(strategy, files)
+            if not types or event.get("event_type") in types
         ]
     )
 
 
-def run_events(root: Path, run: str | None = None, last_n: int = 50) -> dict:
+def run_events(root: Path, runs: Runs, name: str | None, last_n: int) -> dict:
     """What OpenAlgo did with the Runs' strategies at each open, newest first."""
-    only = "" if run is None else " AND e.run_id = ?"
-    chosen = () if run is None else (_run_id(root, run),)
-    rows = _query(
+    _at_least_one(last_n)
+    chosen = runs.values() if name is None else [_find(runs, name)]
+    asked = {run["id"]: run["name"] for run in chosen}
+    rows = query(
         root,
-        "SELECT r.name, e.kind, e.detail, e.created_at FROM strategy_run_events e "
-        "JOIN strategy_runs r ON r.id = e.run_id "
-        f"WHERE e.kind IN ({','.join('?' * len(EVENT_KINDS))}){only} ORDER BY e.id DESC LIMIT ?",
-        (*EVENT_KINDS, *chosen, _count(last_n)),
+        "SELECT run_id, kind, detail, created_at FROM strategy_run_events "
+        f"WHERE kind IN ({','.join('?' * len(EVENT_KINDS))}) "
+        f"AND run_id IN ({','.join('?' * len(asked))}) ORDER BY id DESC LIMIT ?",
+        (*EVENT_KINDS, *asked, last_n),
     )
     return capped(
         [
-            {"run": name, "kind": kind, "detail": redact(json.loads(detail)), "at": at}
-            for name, kind, detail, at in rows
+            {"run": asked[run_id], "kind": kind, "detail": json.loads(detail), "at": at}
+            for run_id, kind, detail, at in rows
         ]
     )
+
+
+def _at_least_one(last_n: int) -> None:
+    if last_n < 1:
+        raise BadArgument(f"last_n must be at least 1, got {last_n}.")
 
 
 def deploy_status(root: Path) -> dict:
-    """What algo-trading's deploy pipeline last wrote down, and when."""
-    path = root / DEPLOY_STATUS_FILE
-    return {"deploy": redact(_read_object(path)), "written": _modified(path)}
+    """What algo-trading's deploy pipeline last wrote down, its own time included."""
+    return {"deploy": _read_json(root / DEPLOY_STATUS_FILE)}
 
 
-def snapshot_status(root: Path, today: str | None = None) -> dict:
+def snapshot_status(root: Path, runs: Runs) -> dict:
     """The D2 closes snapshot, and the closes each D2 Run used today."""
-    day = today or datetime.now(IST).date().isoformat()
+    today = datetime.now(run_status.IST).date().isoformat()
     return {
-        "snapshot": _part(_snapshot, root / CLOSES_FILE),
-        "day": day,
+        "snapshot": _or_unavailable(_snapshot, root / CLOSES_FILE),
+        "day": today,
         "sources_used_today": {
-            run: _part(_closes_used, root, run, day)
-            for run in _runs(root)
-            if run.startswith(D2_RUN_PREFIX)
+            name: _or_unavailable(_closes_used, root, runs, name, today)
+            for name in runs
+            if name.startswith(D2_PREFIX)
         },
+        "assumed": D2_ASSUMPTION,
     }
 
 
 def _snapshot(path: Path) -> dict:
-    text = _read(path)
-    header = text.splitlines()[:CLOSES_HEADER_LINES]
-    names = next(
-        (
-            line.removeprefix(CLOSES_UNAVAILABLE_PREFIX).split(",")
-            for line in header
-            if line.startswith(CLOSES_UNAVAILABLE_PREFIX)
-        ),
-        [],
-    )
+    header = _read(path).splitlines()[:CLOSES_HEADER_LINES]
+    without_close = [
+        name
+        for line in header
+        if line.startswith(CLOSES_UNAVAILABLE_PREFIX)
+        for name in line.removeprefix(CLOSES_UNAVAILABLE_PREFIX).split(",")
+        if name.strip()
+    ]
+    written = path.stat()
     return {
         "exists": True,
-        "size_bytes": path.stat().st_size,
+        "size_bytes": written.st_size,
         "header": header,
-        "modified": _modified(path),
-        "unavailable_name_count": sum(bool(name.strip()) for name in names),
+        "modified": datetime.fromtimestamp(written.st_mtime, run_status.IST).isoformat(),
+        "unavailable_name_count": len(without_close),
     }
 
 
-def _closes_used(root: Path, run: str, day: str) -> list[dict]:
-    events = run_audit(root, run, day, [UNIVERSE_READY])["rows"]
-    return [{key: (e["detail"] or {}).get(key) for key in CLOSES_DETAIL_KEYS} for e in events]
+def _closes_used(root: Path, runs: Runs, name: str, day: str) -> list[dict]:
+    events = run_audit(root, runs, name, day, [UNIVERSE_READY])["rows"]
+    if not events:
+        raise SourceUnavailable(f"{name} has no {UNIVERSE_READY} event on {day}")
+    details = [event["detail"] or {} for event in events]
+    return [{key: detail.get(key) for key in CLOSES_DETAIL_KEYS} for detail in details]

@@ -2711,8 +2711,8 @@ def run_pause(run_id: int) -> str:
     return _runs_request("pause", "pausing the Run", write=True, run_id=run_id, source=_caller())
 
 
-# What the Runs did, from the files OpenAlgo holds on this server: read only, and
-# no call to OpenAlgo. mcp/run_state.py has the rules.
+# What the Runs did, from the files OpenAlgo holds on this server, read only.
+# mcp/run_state.py has the rules. OpenAlgo is asked one thing: which Runs these are.
 
 
 def _load_run_state():
@@ -2727,10 +2727,21 @@ def _load_run_state():
 run_state = _load_run_state()
 
 
-def _run_state_answer(read, *args: Any) -> str:
-    """One answer of run_state as JSON, or why there is none as a tool error."""
+def _own_runs() -> dict[str, dict]:
+    """The Runs of this API key's owner, by name, as runs_list answers them."""
+    runs = json.loads(_runs_request("", "reading the Runs"))
+    if isinstance(runs, dict):
+        raise run_state.SourceUnavailable(runs["error"]["message"])
+    return {run["name"]: run for run in runs}
+
+
+def _run_state_answer(read, *args: Any, about_runs: bool = True) -> str:
+    """One answer of run_state as JSON, its secrets redacted, or why there is none."""
     try:
-        return json.dumps(read(run_state.state_root(), *args), indent=2, default=str)
+        if about_runs:
+            args = (_own_runs(), *args)
+        answer = run_state.redact(read(run_state.state_root(), *args))
+        return json.dumps(answer, indent=2, default=str)
     except run_state.BadArgument as e:
         return _error(str(e), error_type="invalid")
     except run_state.SourceUnavailable as e:
@@ -2746,10 +2757,11 @@ def runs_status() -> str:
 
     Returns:
         JSON with rows: run, state (draft, active, paused or stopped) and strategies.
-        Each strategy has status (health ok, warning, fault or unknown, with its
-        message) and last_session (day, the stage it reached, whether it ended).
-        {"unavailable": why} in place of a part means it could not be read: not that
-        it is fine, or never ran. Whether a Run is set up correctly is not included.
+        Each strategy has health (state healthy, warning, fault or unknown, the message
+        the Runs page shows, and as_of) and last_session (day, the stage it reached,
+        whether it ended). Unknown, or {"unavailable": why} in place of a part, means it
+        could not be read: not that it is fine, or never ran. Whether a Run is set up
+        correctly is not included.
     """
     return _run_state_answer(run_state.runs_status)
 
@@ -2810,10 +2822,10 @@ def deploy_status() -> str:
     and when it was deployed.
 
     Returns:
-        JSON with deploy (the pipeline's own fields) and written, when it wrote them.
-        Anything since then is not in it.
+        JSON with deploy: the pipeline's own fields. written_at is when it wrote them;
+        anything since then is not in it.
     """
-    return _run_state_answer(run_state.deploy_status)
+    return _run_state_answer(run_state.deploy_status, about_runs=False)
 
 
 @openalgo_tool('runs', title="Snapshot Status", open_world=False)
@@ -2823,8 +2835,8 @@ def snapshot_status() -> str:
 
     Returns:
         JSON with snapshot (size, header, when it was written, how many names have no
-        close), day, and sources_used_today per Run. {"unavailable": why} in place of a
-        part means it could not be read.
+        close), day, sources_used_today per D2 Run, and assumed: how a D2 Run is told
+        from the others. {"unavailable": why} in place of a part means it could not be read.
     """
     return _run_state_answer(run_state.snapshot_status)
 

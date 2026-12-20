@@ -81,6 +81,9 @@ fix, live in [docs/releases](releases/).
   report and last session), `run_ledger`, `run_audit`, `run_events`,
   `deploy_status` and `snapshot_status`. They need the `read:runs` scope and
   stay available with `OPENALGO_MCP_READ_ONLY=1`.
+- **A client that already has `read:runs` gets them without being asked again,**
+  ledgers with profit and loss and audit trails included. Revoke it under Remote
+  MCP if it should not. The consent screen now names all of it.
 - **A missing file is an error naming it,** never an empty list, and a health
   report that is out of date reads as unknown. Secrets are redacted.
 - **Not covered:** whether a Run is set up correctly, and the records of a Run

@@ -508,28 +508,41 @@ need `read:runs`, and stay in `OPENALGO_MCP_READ_ONLY=1`.
 
 | MCP tool | Read from |
 | --- | --- |
-| `runs_status` | `strategy_runs`; each strategy's `runs_status/` and newest `paper_audit/` file |
-| `run_ledger` | `paper_ledger_<run>.jsonl` |
+| `runs_status` | each strategy's status file (see "Runtime status") and newest `paper_audit/` file |
+| `run_ledger` | `paper_ledger_<ledger name>.jsonl` |
 | `run_audit` | `paper_audit/<day>-*.jsonl` |
 | `run_events` | `strategy_run_events`: `day_opened`, `member_not_let_in`, `release_adopted` |
 | `deploy_status` | `paper_data/deploy_status.json`, which algo-trading's deploy pipeline writes |
 | `snapshot_status` | `paper_data/d2_closes_1514.csv`, and each D2 Run's `UNIVERSE_READY` event of today |
 
+- **Whose Runs.** The tools ask `POST /api/v1/runs` for the Runs of the API
+  key's owner and answer only for those. A name is unique to an owner, so it is
+  never ambiguous. With OpenAlgo not answering, all but `deploy_status` are
+  unavailable.
 - **Whose file it is.** A Run's strategies are the `run_member` entries in
   `strategy_configs.json` with its id, and each keeps its records in
   `strategies/state/<entry id>/`. A stopped Run has no entries, so its records
   are unavailable: a ledger of the same name in `paper_data/` is from before
   Runs. So are those of a Run with several strategies, which has no one ledger.
+- **Under which name.** A strategy writes its records as its `ALGO_PAPER_RUN`,
+  which need not be the Run's name; one that sets none is known by its newest
+  status file. An audit file with events, none of them under that name, is
+  unavailable and not an empty day.
+- **Health has one reader.** `run_state.py` loads `services/run_status.py`, the
+  one the Runs pages use, so the two cannot differ.
+- **Secrets.** Every answer passes one redaction: a value under a name such as
+  `APP_KEY`, `api-key`, `Authorization` or `pwd`, and `NAME=value` inside a text.
+- A D2 Run is told by its name starting with `d2`. Nothing on the host records
+  it, so `snapshot_status` says in its answer that it assumes this.
 - **Unavailable is never empty.** A source that cannot be read is an error
   naming the file and the first directory missing, which in the container is the
   mount it does not have. In `runs_status` and `snapshot_status` only the part
   that lacks it says so.
 - **Not included:** whether a Run is set up correctly, which algo-trading's
   `make runs` and `make run-setup` check, and whether the deploy window is open.
-- The stdio server is a process of its own and loads nothing of the app's:
-  importing `utils/logging.py` there would rewrite the running app's
-  `log/errors.jsonl`. So `run_state.py` reads a status file itself, to the
-  contract above.
+- The stdio server is a process of its own and must not import
+  `utils/logging.py`, which would rewrite the running app's `log/errors.jsonl`.
+  So `run_state.py` and `services/run_status.py` use the standard library only.
 
 ## Not yet
 

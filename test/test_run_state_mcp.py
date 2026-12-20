@@ -1,16 +1,21 @@
 """What the Runs did, over MCP: six read-only tools over a copy of OpenAlgo's state.
 
 Through the tools an assistant calls, envelope included, over a state directory
-made here. Never the operator's own: OPENALGO_STATE points at it throughout.
+made here. Never the operator's own: OPENALGO_STATE points at it throughout. The
+Runs API, which says whose Runs these are, is answered by the fixture; its own
+owner rule is tested in research/test_runs_mcp.py.
 """
 
 import json
 import os
 import sqlite3
+import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
+from openalgo import api
 
 from utils import mcp_tool_registry
 
@@ -18,6 +23,13 @@ TOOLS = {
     "runs_status", "run_ledger", "run_audit", "run_events", "deploy_status", "snapshot_status",
 }  # fmt: skip
 MEMBER = "mbr_d2"
+#: The caller's Runs. The server also holds another owner's "d2", id 9.
+RUNS = [
+    {"id": 1, "name": "d2", "state": "active"},
+    {"id": 2, "name": "pair", "state": "active"},
+    {"id": 3, "name": "gone", "state": "stopped"},
+    {"id": 4, "name": "fresh", "state": "active"},
+]
 
 
 def _today() -> str:
@@ -52,17 +64,16 @@ def server(monkeypatch):
 def state(tmp_path, monkeypatch, server):
     """Four Runs: d2 with one strategy, pair with two, gone (stopped) and fresh with none to show."""
     monkeypatch.setenv("OPENALGO_STATE", str(tmp_path))
+    _answer_runs(server, monkeypatch, 200, {"status": "success", "data": RUNS})
     cap = server.run_state.ROW_CAP
-    today = datetime.now(server.run_state.IST)
+    today = datetime.now(server.run_state.run_status.IST)
     (tmp_path / "db").mkdir()
     db = sqlite3.connect(tmp_path / "db" / "research.db")
     db.executescript(
-        """CREATE TABLE strategy_runs (id INTEGER PRIMARY KEY, name TEXT, status TEXT);
-        CREATE TABLE strategy_run_events
+        """CREATE TABLE strategy_run_events
             (id INTEGER PRIMARY KEY, run_id INT, kind TEXT, detail TEXT, created_at TEXT);
-        INSERT INTO strategy_runs VALUES
-            (1,'d2','active'),(2,'pair','active'),(3,'gone','stopped'),(4,'fresh','active');
-        INSERT INTO strategy_run_events VALUES (0,1,'started','{}','t');"""
+        INSERT INTO strategy_run_events VALUES
+            (0,1,'started','{}','t'),(999,9,'day_opened','{"day": "another owner"}','t');"""
     )
     event = json.dumps({"day": "2026-12-18", "api_token": "private-value"})
     db.executemany(
@@ -72,13 +83,15 @@ def state(tmp_path, monkeypatch, server):
     db.commit()
     db.close()
 
-    def entry(name, run_id):
-        return {"name": name, "kind": "run_member", "run_id": run_id, "account_token": "private"}
+    def entry(name, run_id, ledger=None):
+        env = {"ALGO_PAPER_RUN": ledger} if ledger else {}
+        return {"name": name, "kind": "run_member", "run_id": run_id, "env": env}
 
     _write(
         tmp_path / "strategies" / "strategy_configs.json",
         {
-            MEMBER: entry("D2", 1),
+            MEMBER: entry("D2", 1, "d2"),
+            "mbr_other": entry("Another owner's", 9, "d2"),
             "mbr_a": entry("A", 2),
             "mbr_b": entry("B", 2),
             "mbr_new": entry("New", 4),
@@ -107,6 +120,19 @@ def state(tmp_path, monkeypatch, server):
     return tmp_path
 
 
+def _answer_runs(server, monkeypatch, status, body):
+    """Have the Runs API answer this, whatever is asked."""
+    sdk = api(api_key="key", host="http://openalgo.test")
+    answer = httpx.MockTransport(lambda _request: httpx.Response(status, json=body))
+    sdk.client = httpx.Client(transport=answer)
+    monkeypatch.setattr(server, "client", sdk)
+
+
+def _d2(server):
+    (strategy,) = _ask(server, "runs_status")["rows"][0]["strategies"]
+    return strategy
+
+
 def _ask(server, tool, *args):
     answer = json.loads(getattr(server, tool)(*args))
     assert answer["_openalgo_mcp_security"]["trust"] == "untrusted_tool_output"
@@ -128,7 +154,8 @@ def test_the_runs_records_are_read_through_the_tools(server, state):
     }  # fmt: skip
     (d2,) = runs["d2"]["strategies"]
     assert d2["strategy"] == "D2"
-    assert (d2["status"]["health"], d2["status"]["message"]) == ("ok", "Waiting for the universe.")
+    assert (d2["health"]["state"], d2["health"]["source"]) == ("healthy", "own")
+    assert d2["health"]["message"] == "Healthy: Waiting for the universe."
     assert d2["last_session"] == {
         "day": _today(), "stage": "TERMINATED_FAIL_CLOSED", "ended": True, "error_code": "DATA_STALE",
     }  # fmt: skip
@@ -150,7 +177,7 @@ def test_the_runs_records_are_read_through_the_tools(server, state):
 
     _write(state / "paper_data" / "deploy_status.json", {"live": "v1", "token": "private-value"})
     deploy = _ask(server, "deploy_status")
-    assert deploy["deploy"] == {"live": "v1", "token": "<redacted>"} and deploy["written"]
+    assert deploy == {"deploy": {"live": "v1", "token": "<redacted>"}}
 
     closes = state / "paper_data" / "d2_closes_1514.csv"
     closes.write_text("# trade\n# sessions\n# source\n# unavailable=ABC,XYZ\nname,close\n")
@@ -158,6 +185,7 @@ def test_the_runs_records_are_read_through_the_tools(server, state):
     assert snapshot["snapshot"]["unavailable_name_count"] == 2
     ((used,),) = [snapshot["sources_used_today"]["d2"]]
     assert used["closes_source"] == "SNAPSHOT"
+    assert "starts with d2" in snapshot["assumed"]
 
 
 def test_a_long_answer_is_cut_and_says_so(server, state):
@@ -179,11 +207,102 @@ def test_a_wrong_argument_is_refused_not_answered_with_nothing(server, state):
     assert _refused(server, "run_ledger", "d2", 0)[0] == "invalid"
 
 
-def test_what_cannot_be_read_is_unavailable_never_empty_or_fine(server, state, monkeypatch):
-    def d2():
-        (strategy,) = _ask(server, "runs_status")["rows"][0]["strategies"]
-        return strategy
+def test_only_the_callers_own_runs_are_answered_for(server, state, monkeypatch):
+    """Another owner has a "d2" too. Names are unique to an owner, not to the server."""
+    theirs = [{"session": "another owner", "status": "VALID_TRADE"}]
+    _write(state / "strategies" / "state" / "mbr_other" / "paper_ledger_d2.jsonl", theirs)
+    assert "another owner" not in json.dumps(_ask(server, "run_ledger", "d2"))
+    assert "another owner" not in json.dumps(_ask(server, "run_events"))
+    assert len(_ask(server, "runs_status")["rows"]) == len(RUNS)
 
+    # Not knowing whose they are is not having none.
+    refusal = {"status": "error", "error_type": "unavailable", "message": "not known"}
+    for status, body in ((503, refusal), (502, "Bad Gateway")):
+        _answer_runs(server, monkeypatch, status, body)
+        for tool, args in (("runs_status", ()), ("run_events", ()), ("run_ledger", ("d2",))):
+            assert _refused(server, tool, *args)[0] == "unavailable"
+
+
+def test_records_are_found_under_the_strategys_own_ledger_name(server, state):
+    """Its ALGO_PAPER_RUN, which need not be the Run's name."""
+    records = state / "strategies" / "state" / MEMBER
+    configs = state / "strategies" / "strategy_configs.json"
+    log = records / "paper_audit" / f"{_today()}-abc.jsonl"
+    log.write_text(log.read_text().replace('"run": "d2"', '"run": "d2_v2"'))
+    (records / "paper_ledger_d2.jsonl").rename(records / "paper_ledger_d2_v2.jsonl")
+
+    # Under the name it no longer writes, the day is not an empty one.
+    kind, why = _refused(server, "run_audit", "d2", _today())
+    assert kind == "unavailable" and str(log) in why and "4 events, none of them" in why
+    assert set(_d2(server)["last_session"]) == {"unavailable"}
+    assert set(_ask(server, "snapshot_status")["sources_used_today"]["d2"]) == {"unavailable"}
+
+    now = datetime.now(server.run_state.run_status.IST)
+    for env in (
+        {"ALGO_PAPER_RUN": "d2_v2"},
+        {},
+    ):  # {}: its script's own name, which its report says
+        entries = json.loads(configs.read_text())
+        entries[MEMBER]["env"] = env
+        _write(configs, entries)
+        _write(records / "runs_status" / "d2_v2.json", _report(now, run="d2_v2"))
+        assert _ask(server, "run_ledger", "d2", 1)["total"] == 1
+        assert _ask(server, "run_audit", "d2", _today())["total"] == 3
+        assert _d2(server)["last_session"]["stage"] == "TERMINATED_FAIL_CLOSED"
+        assert _ask(server, "snapshot_status")["sources_used_today"]["d2"][0]["closes_source"]
+
+    # Reports that cannot be listed leave the name unknown: not a Run with no records.
+    entries[MEMBER]["env"] = {}
+    _write(configs, entries)
+    (records / "runs_status").rename(records / "moved")
+    (records / "runs_status").write_text("a file where the directory should be")
+    assert _d2(server)["health"]["reason"] == "unreadable"
+    assert set(_d2(server)["last_session"]) == {"unavailable"}
+    assert "not known" in _refused(server, "run_ledger", "d2")[1]
+
+    entries[MEMBER]["env"] = {"ALGO_PAPER_RUN": "../../mbr_other/x"}
+    _write(configs, entries)
+    assert "not known" in _refused(server, "run_ledger", "d2")[1]
+
+
+def test_no_secret_is_shown_whatever_it_is_called_and_wherever_it_is(server, state):
+    path = state / "paper_data" / "deploy_status.json"
+    names = (
+        "APP_KEY", "api-key", "API_KEY", "apiKey", "Authorization", "pwd", "pass", "db_pass",
+        "passphrase", "PRIVATE_KEY", "BROKER_API_SECRET", "API_KEY_PEPPER", "FERNET_SALT",
+        "signing-key", "otp", "jwt",
+    )  # fmt: skip
+    in_a_text = [
+        "BROKER_API_SECRET=private", "started with API_KEY='private one', then left",
+        '{"password": "private"}', "Authorization: Bearer private.one", "sent Bearer private",
+        "APP_KEY = private; next", "https://host/cb?request_token=private&status=ok",
+        json.dumps(json.dumps({"API_KEY": "private one"})), "--api-key private", "pwd => private",
+        "Cookie: a=private; b=private", "API_KEY=one,private", "API_KEY='private and cut off",
+    ]  # fmt: skip
+    for name in names:
+        _write(path, {name: "private"})
+        assert _ask(server, "deploy_status")["deploy"] == {name: "<redacted>"}
+    for text in in_a_text:
+        for where in ({"env": text}, {"lines": ["plain", text]}, {"a": [{"b": text}]}):
+            _write(path, where)
+            assert "<redacted>" in json.dumps(_ask(server, "deploy_status")), text
+    # A long text must not hold up the one worker that serves every request.
+    for text in ("-" * 400_000, "token" * 40_000, "API_KEY='" * 40_000):
+        started = time.perf_counter()
+        server.run_state.redact(text)
+        assert time.perf_counter() - started < 3
+    # And what is not one is left as it is.
+    plain = {
+        "image": "fork:abc",
+        "bypass": "yes",
+        "note": "token expired, key levels: 3; closes_source=SNAPSHOT, passed=3",
+        "n": 1,
+    }
+    _write(path, plain)
+    assert _ask(server, "deploy_status")["deploy"] == plain
+
+
+def test_what_cannot_be_read_is_unavailable_never_empty_or_fine(server, state, monkeypatch):
     # A stopped Run is not given the older ledger of the same name.
     kind, why = _refused(server, "run_ledger", "gone")
     assert kind == "unavailable" and "older ones of the same name" in why
@@ -196,28 +315,48 @@ def test_what_cannot_be_read_is_unavailable_never_empty_or_fine(server, state, m
     assert _refused(server, "run_ledger", "fresh")[0] == "unavailable"
     assert _refused(server, "run_audit", "d2", "2026-01-02")[0] == "unavailable"
     assert rows["fresh"][0]["last_session"] == "none yet"
-    assert "unavailable" in rows["fresh"][0]["status"]
+    assert rows["fresh"][0]["health"]["state"] == "unknown"
+    assert "not known" in _refused(server, "run_ledger", "fresh")[1]
 
-    # A report that no longer holds, or is not this strategy's, is never ok.
-    now = datetime.now(server.run_state.IST)
+    # Health is the Runs pages' reader's answer: each of its rules holds here too.
+    now = datetime.now(server.run_state.run_status.IST)
     file = state / "strategies" / "state" / MEMBER / "runs_status" / "d2.json"
-    _write(file, _report(now, valid_until=(now - timedelta(seconds=1)).isoformat()))
-    assert (d2()["status"]["health"], d2()["status"]["last_health"]) == ("unknown", "ok")
-    _write(file, _report(now, written_at=(now + timedelta(minutes=1)).isoformat()))
-    assert d2()["status"]["health"] == "unknown"
-    for wrong in ({"run": "res1"}, {"schema": 2}, {"health": "great"}, {"valid_until": "soon"}):
-        _write(file, _report(now, **wrong))
-        assert set(d2()["status"]) == {"unavailable"}, wrong
+    for changed, reason in (
+        ({"valid_until": (now - timedelta(seconds=1)).isoformat()}, "late"),
+        ({"valid_until": "2099-01-01T00:00:00+05:30"}, "over_long"),
+        ({"written_at": (now + timedelta(minutes=1)).isoformat()}, "future"),
+        ({"run": "res1"}, "run_mismatch"),
+        ({"schema": 2}, "wrong_schema"),
+        ({"health": "great"}, "malformed"),
+        ({"message": "x" * 5000}, "too_large"),
+    ):
+        _write(file, _report(now, **changed))
+        health = _d2(server)["health"]
+        assert (health["state"], health["reason"]) == ("unknown", reason)
+    _write(file, _report(now, message="\x1b[31m" + "x" * 900))
+    assert len(_d2(server)["health"]["message"]) < 220, "cleaned and cut"
+    file.unlink()
+    os.mkfifo(file)  # opening one waits for a writer that never comes
+    assert _d2(server)["health"]["reason"] == "unreadable"
+    ledger = state / "strategies" / "state" / MEMBER / "paper_ledger_d2.jsonl"
+    ledger.unlink()
+    os.mkfifo(ledger)
+    assert "not a regular file" in _refused(server, "run_ledger", "d2")[1]
 
     # A directory that cannot be listed is not one with no sessions in it.
     audit = state / "strategies" / "state" / MEMBER / "paper_audit"
     audit.rename(audit.with_name("moved"))
     audit.write_text("not a directory")
-    assert set(d2()["last_session"]) == {"unavailable"}
+    assert set(_d2(server)["last_session"]) == {"unavailable"}
     audit.unlink()
     audit.with_name("moved").rename(audit)
     log = audit / f"{_today()}-abc.jsonl"
-    log.write_text(log.read_text() + '{"run": "d2", "event_')
+    whole = log.read_text()
+    log.write_text(whole.replace("UNIVERSE_READY", "SOMETHING_ELSE"))
+    assert "no UNIVERSE_READY" in str(_ask(server, "snapshot_status")["sources_used_today"]["d2"])
+    log.write_text("")
+    assert "is empty" in _refused(server, "run_audit", "d2", _today())[1]
+    log.write_text(whole + '{"run": "d2", "event_')
     assert _refused(server, "run_audit", "d2", _today())[0] == "unavailable", "cut mid-line"
 
     # A file the container does not have is named, with the first directory missing.
@@ -227,21 +366,31 @@ def test_what_cannot_be_read_is_unavailable_never_empty_or_fine(server, state, m
     (state / "paper_data").rename(state / "elsewhere")
     assert f"{state / 'paper_data'} does not exist" in _refused(server, "deploy_status")[1]
 
-    # With no database nothing is known of any Run.
+    # With no files nothing is known of any Run but its state.
     monkeypatch.setenv("OPENALGO_STATE", str(state / "nowhere"))
-    for tool, args in (("runs_status", ()), ("run_events", ()), ("run_ledger", ("d2",))):
+    for tool, args in (
+        ("run_events", ()),
+        ("run_ledger", ("d2",)),
+        ("run_audit", ("d2", _today())),
+    ):
         assert _refused(server, tool, *args)[0] == "unavailable", tool
+    for row in _ask(server, "runs_status")["rows"]:
+        assert set(row["strategies"]) == {"unavailable"}
     monkeypatch.delenv("OPENALGO_STATE")
     monkeypatch.setattr(server.run_state, "INSTALL", state / "nowhere")
     monkeypatch.setattr(server.run_state, "HOST_STATE", state / "nowhere")
     assert "OPENALGO_STATE" in _refused(server, "runs_status")[1]
 
 
-def test_nothing_here_can_write(server, state):
-    connection = server.run_state.open_readonly(state)
-    with pytest.raises(sqlite3.OperationalError, match="readonly"):
-        connection.execute("DELETE FROM strategy_runs")
-    connection.close()
+def test_nothing_here_can_write(server, state, tmp_path):
+    run_state = server.run_state
+    # A "?" in the path ends the file name in a URI, and with it went mode=ro.
+    for root in (state, tmp_path / "st?x"):
+        (root / "db").mkdir(parents=True, exist_ok=True)
+        sqlite3.connect(root / "db" / "research.db").execute("CREATE TABLE IF NOT EXISTS t (a)")
+        with pytest.raises(run_state.SourceUnavailable, match="readonly"):
+            run_state.query(root, "DELETE FROM t")
+    assert not (tmp_path / "st").exists()
     before = {p: p.stat().st_mtime_ns for p in state.rglob("*")}
     for tool in TOOLS:
         _ask(server, tool, *{"run_ledger": ("d2",), "run_audit": ("d2", _today())}.get(tool, ()))
